@@ -184,6 +184,9 @@ pub struct Dock {
     /// stay current. Off parks them fully off screen, where those apps stop
     /// drawing, which saves power (on battery, say) but freezes their previews.
     pub live_previews: bool,
+    /// Keep the panel above floating windows. Off, floating windows can cover
+    /// it. Snapped and maximized windows keep clear of it either way.
+    pub always_on_top: bool,
 }
 
 impl Default for Dock {
@@ -194,6 +197,7 @@ impl Default for Dock {
             fill: crate::dock::DockFill::Start,
             size_percent: 10,
             live_previews: true,
+            always_on_top: true,
         }
     }
 }
@@ -1129,11 +1133,12 @@ duration_ms = 5000
         assert_eq!(config.dock.fill, crate::dock::DockFill::Start);
         assert_eq!(config.dock.size_percent, 10);
         assert!(config.dock.live_previews);
+        assert!(config.dock.always_on_top);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(
             &path,
-            "version = 1\nbindings = []\n[dock]\nenabled = true\nedge = \"left\"\nfill = \"end\"\nsize_percent = 90\nlive_previews = false\n",
+            "version = 1\nbindings = []\n[dock]\nenabled = true\nedge = \"left\"\nfill = \"end\"\nsize_percent = 90\nlive_previews = false\nalways_on_top = false\n",
         )
         .unwrap();
         let (config, warnings) = Config::load_with_warnings(&path).unwrap();
@@ -1143,6 +1148,7 @@ duration_ms = 5000
         assert_eq!(config.dock.size_percent, 10);
         assert!(warnings.iter().any(|w| w.contains("dock.size_percent")));
         assert!(!config.dock.live_previews);
+        assert!(!config.dock.always_on_top);
         // Older configs gain the dock shortcut without losing their own.
         let dock = config.bindings.iter().find(|b| b.action == Action::Dock);
         assert_eq!(

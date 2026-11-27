@@ -876,6 +876,7 @@ pub fn observe(config: &crate::config::Config, path: &Path, drag: &mut DragTrack
         highlight: drag.over,
         numbered: platform::dock_picking(),
         gaps: config.gaps,
+        on_top: config.dock.always_on_top,
     })?;
     result
 }

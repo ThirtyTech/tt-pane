@@ -55,6 +55,7 @@ struct Sent {
     active: u64,
     highlight: bool,
     numbered: bool,
+    on_top: bool,
 }
 
 struct State {
@@ -99,15 +100,16 @@ fn monitors() -> Result<(Rect, Rect, Vec<Rect>)> {
     ))
 }
 
-/// `monitors` for the tray that shows the dock, which this makes the dock's
+/// The primary monitor, its work area, and whether a window is maximized on
+/// it, for the tray that shows the dock, which this makes the dock's
 /// owner in the extension: if the tray goes away, such as after a crash, the
 /// docked windows come back on screen.
 ///
 /// A panel the extension no longer shows, though tt-pane showed one, means
 /// GNOME Shell restarted and forgot the dock: the docked windows are marked
 /// again here, and the next observation parks them out of sight again.
-fn hold() -> Result<(Rect, Rect)> {
-    let (monitor, work, shown): (Wire, Wire, bool) = call("DockHold", &())?;
+fn hold() -> Result<(Rect, Rect, bool)> {
+    let (monitor, work, shown, maximized): (Wire, Wire, bool, bool) = call("DockHold", &())?;
     let forgotten = {
         let mut state = lock();
         if !shown && state.sent.take().is_some() {
@@ -120,7 +122,7 @@ fn hold() -> Result<(Rect, Rect)> {
     for handle in forgotten.unwrap_or_default() {
         let _ = set_docked(handle, true);
     }
-    Ok((rect(monitor), rect(work)))
+    Ok((rect(monitor), rect(work), maximized))
 }
 
 /// The primary monitor's bounds and work area. Once the panel reserves its
@@ -152,12 +154,13 @@ fn without_reserved(work: Rect, reserved: Option<Rect>, edge: DockEdge) -> Rect 
 }
 
 /// The panel's layout for `request` on a monitor with `work` area (without
-/// the panel's own reservation): the panel, the strip it reserves, and what
-/// it shows.
+/// the panel's own reservation), with or without a `maximized` window on it:
+/// the panel, the strip it reserves, and what it shows.
 fn lay_out(
     request: &DockRequest,
     monitor: Rect,
     work: Rect,
+    maximized: bool,
 ) -> Option<(DockLayout, Sent, Option<Rect>)> {
     let docked = request.members.len();
     let count = docked + usize::from(request.dragging);
@@ -166,9 +169,7 @@ fn lay_out(
     }
     let spacing = dock::Spacing::from_gaps(request.gaps);
     let strip = dock::strip_within(monitor, work, request.edge, request.percent);
-    // Reserve space only once the docked windows fill the whole edge, as on
-    // Windows; a drag never reserves, so other windows don't move mid-drag.
-    let full = docked > 0 && dock::fills(strip, request.edge, docked, spacing);
+    let full = dock::reserves(strip, request.edge, docked, spacing, maximized);
     let reserve = full.then_some(strip);
     let panel = dock::occupied(strip, request.edge, request.fill, count, spacing);
     let rects = dock::slots_from(panel, request.edge, request.fill, count, spacing);
@@ -197,6 +198,9 @@ fn lay_out(
         active: request.active.unwrap_or(0),
         highlight: request.highlight,
         numbered: request.numbered,
+        // Off top, the panel comes up while a window is dragged onto it or
+        // pick mode numbers its previews.
+        on_top: request.on_top || request.dragging || request.numbered,
     };
     Some((DockLayout { panel, slots, area }, sent, reserve))
 }
@@ -235,9 +239,9 @@ fn render() -> Result<()> {
         };
         (request, state.reserved)
     };
-    let (monitor, work) = hold()?;
+    let (monitor, work, maximized) = hold()?;
     let work = without_reserved(work, reserved, request.edge);
-    let Some((layout, sent, reserve)) = lay_out(&request, monitor, work) else {
+    let Some((layout, sent, reserve)) = lay_out(&request, monitor, work, maximized) else {
         // Nothing docked or dragged: hide and give the space back.
         if lock().sent.take().is_some() || reserved.is_some() {
             call::<_, ()>("DockHidePanel", &())?;
@@ -260,6 +264,7 @@ fn render() -> Result<()> {
                 sent.active,
                 sent.highlight,
                 sent.numbered,
+                sent.on_top,
             ),
         )?;
     }
@@ -626,17 +631,18 @@ mod tests {
             highlight: false,
             numbered: false,
             gaps: crate::geometry::SnapGaps { inner: 4, outer: 8 },
+            on_top: true,
         }
     }
 
     #[test]
     fn an_empty_dock_has_no_panel_and_a_drag_offers_a_slot() {
-        assert!(lay_out(&request(vec![]), MONITOR, WORK).is_none());
+        assert!(lay_out(&request(vec![]), MONITOR, WORK, false).is_none());
         let dragging = DockRequest {
             dragging: true,
             ..request(vec![])
         };
-        let (layout, sent, reserve) = lay_out(&dragging, MONITOR, WORK).unwrap();
+        let (layout, sent, reserve) = lay_out(&dragging, MONITOR, WORK, true).unwrap();
         assert!(layout.slots.is_empty());
         assert_eq!(layout.area, None);
         assert_ne!(sent.drop, NO_RECT);
@@ -645,7 +651,7 @@ mod tests {
 
     #[test]
     fn a_short_panel_reserves_nothing_and_a_full_one_reserves_its_strip() {
-        let (layout, sent, reserve) = lay_out(&request(vec![1, 2]), MONITOR, WORK).unwrap();
+        let (layout, sent, reserve) = lay_out(&request(vec![1, 2]), MONITOR, WORK, false).unwrap();
         assert_eq!(reserve, None);
         assert_eq!(sent.reserve, NO_RECT);
         assert_eq!(layout.slots.len(), 2);
@@ -658,16 +664,27 @@ mod tests {
             edge: DockEdge::Top,
             ..request(many.clone())
         };
-        let (layout, sent, reserve) = lay_out(&request(many), MONITOR, WORK).unwrap();
+        let (layout, sent, reserve) = lay_out(&request(many), MONITOR, WORK, false).unwrap();
         let strip = reserve.unwrap();
         assert_eq!(layout.area, Some(strip));
         assert_eq!((strip.width, strip.y + strip.height), (1920, 1080));
         assert_eq!(sent.reserve, wire(strip));
         // Below the top bar, the reservation reaches up to the monitor's edge.
-        let (_, sent, reserve) = lay_out(&top, MONITOR, WORK).unwrap();
+        let (_, sent, reserve) = lay_out(&top, MONITOR, WORK, false).unwrap();
         let strip = reserve.unwrap();
         assert_eq!(strip.y, 32);
         assert_eq!(sent.reserve, (0, 0, 1920, strip.height + 32));
+    }
+
+    #[test]
+    fn a_maximized_window_makes_a_short_panel_reserve_its_strip() {
+        let (layout, sent, reserve) = lay_out(&request(vec![1, 2]), MONITOR, WORK, true).unwrap();
+        let strip = reserve.unwrap();
+        assert_eq!((strip.width, strip.y + strip.height), (1920, 1080));
+        assert_eq!(layout.area, Some(strip));
+        assert_eq!(sent.reserve, wire(strip));
+        // The panel stays as short as its windows need.
+        assert!(layout.panel.width < 1920);
     }
 
     #[test]

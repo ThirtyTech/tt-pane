@@ -1,4 +1,4 @@
-//! The dock panel: a topmost AppBar on the primary monitor that shows live DWM
+//! The dock panel: an AppBar on the primary monitor, topmost unless turned off, that shows live DWM
 //! thumbnails of docked windows. Docked windows are parked at 1080p nearly off
 //! screen, with a sliver under the panel so they keep drawing, and carry a property so every other
 //! tt-pane feature (tiling, centered groups, focus) leaves them alone.
@@ -41,6 +41,8 @@ struct Shared {
     picked: Option<u64>,
     /// Dock pick mode is on.
     picking: bool,
+    /// A window is maximized on the panel's monitor, as of the last request.
+    maximized: bool,
     window: usize,
     thread: Option<JoinHandle<()>>,
 }
@@ -52,6 +54,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     moves: Vec::new(),
     picked: None,
     picking: false,
+    maximized: false,
     window: 0,
     thread: None,
 });
@@ -84,11 +87,16 @@ fn hwnd(handle: u64) -> Result<HWND> {
 
 /// Show the panel, or update what it shows. The first call starts its thread.
 pub fn show_dock(request: DockRequest) -> Result<()> {
+    let maximized = maximized_on_primary();
     let mut shared = lock();
-    if shared.request.as_ref() == Some(&request) && shared.window != 0 {
+    if shared.request.as_ref() == Some(&request)
+        && shared.maximized == maximized
+        && shared.window != 0
+    {
         return Ok(());
     }
     shared.request = Some(request);
+    shared.maximized = maximized;
     if shared.window != 0 {
         // SAFETY: Posting carries no pointers; a stale HWND is rejected by Win32.
         unsafe {
@@ -262,6 +270,78 @@ pub fn docked_window(handle: u64) -> Option<(String, Rect)> {
 /// `with_snap_animation` on the calling thread.
 pub fn place_window(handle: u64, target: Rect) -> Result<Rect> {
     super::apply(Some(handle), &mut |_, _, _| Ok(target))
+}
+
+/// Whether a window other than a docked one is maximized on the primary
+/// monitor, where the panel sits. Windows on other virtual desktops are
+/// cloaked and don't count.
+fn maximized_on_primary() -> bool {
+    unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> windows::core::BOOL {
+        // SAFETY: EnumWindows passes a live top-level window and our live
+        // state synchronously; the cloaked flag is a live local.
+        unsafe {
+            let (primary, found) = &mut *(data.0 as *mut (HMONITOR, bool));
+            if !IsWindowVisible(window).as_bool()
+                || !IsZoomed(window).as_bool()
+                || IsIconic(window).as_bool()
+                || is_docked(window)
+                || MonitorFromWindow(window, MONITOR_DEFAULTTONULL) != *primary
+            {
+                return true.into();
+            }
+            let mut cloaked = 0u32;
+            let read = DwmGetWindowAttribute(
+                window,
+                DWMWA_CLOAKED,
+                &mut cloaked as *mut _ as *mut _,
+                std::mem::size_of::<u32>() as u32,
+            );
+            if read.is_ok() && cloaked != 0 {
+                return true.into();
+            }
+            *found = true;
+            false.into()
+        }
+    }
+    // SAFETY: The callback only borrows the state for the duration of this call.
+    unsafe {
+        let mut state = (
+            MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY),
+            false,
+        );
+        // Stopping at the first maximized window reports an error; the state
+        // has the answer either way.
+        let _ = EnumWindows(Some(visit), LPARAM(&mut state as *mut _ as isize));
+        state.1
+    }
+}
+
+/// Where to place a panel kept beneath other windows: after (below) the
+/// lowest visible window that isn't the desktop or the panel itself. At the
+/// very bottom it would sit behind the desktop and not show.
+///
+/// # Safety
+/// Called on the panel's thread with its own windows.
+unsafe fn beneath_windows(panel: HWND, overlay: HWND) -> HWND {
+    // SAFETY: Walking the z-order reads opaque handles; the class name buffer
+    // is a live local.
+    unsafe {
+        let mut current = GetWindow(panel, GW_HWNDLAST).ok();
+        while let Some(window) = current {
+            let mut class = [0u16; 16];
+            let length = GetClassNameW(window, &mut class).max(0) as usize;
+            let class = String::from_utf16_lossy(&class[..length]);
+            let desktop = class == "Progman" || class == "WorkerW";
+            if !desktop && window != panel && window != overlay && IsWindowVisible(window).as_bool()
+            {
+                // Only topmost windows showing: the top of the ordinary ones.
+                let topmost = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+                return if topmost { HWND_NOTOPMOST } else { window };
+            }
+            current = GetWindow(window, GW_HWNDPREV).ok();
+        }
+        HWND_NOTOPMOST
+    }
 }
 
 /// Every monitor's bounds, in physical pixels.
@@ -660,6 +740,8 @@ struct Panel {
     /// numbers. Thumbnails cover anything the panel paints, so the numbers
     /// need a window of their own above them.
     overlay: HWND,
+    /// The panel is kept above floating windows.
+    on_top: bool,
 }
 
 impl Default for Panel {
@@ -683,6 +765,7 @@ impl Default for Panel {
             pressed: None,
             reorder: None,
             overlay: HWND::default(),
+            on_top: true,
         }
     }
 }
@@ -897,7 +980,11 @@ fn thumbnail_source(source: HWND, width: i32, height: i32) -> RECT {
 }
 
 fn update(window: HWND) {
-    let Some(request) = lock().request.clone() else {
+    let (request, maximized) = {
+        let shared = lock();
+        (shared.request.clone(), shared.maximized)
+    };
+    let Some(request) = request else {
         // SAFETY: The window belongs to this thread.
         unsafe {
             let _ = DestroyWindow(window);
@@ -933,19 +1020,15 @@ fn update(window: HWND) {
                 panel.slots.clear();
                 panel.previews.clear();
                 panel.drop = None;
-                place_overlay(panel);
+                place_overlay(window, panel);
                 lock().layout = None;
                 return;
             }
-            // Reserve space only once the docked windows fill the whole edge:
-            // Windows reserves an AppBar's thickness along the entire edge, so a
-            // shorter panel floats over its own corner instead. A drag never
-            // reserves, so other windows don't move mid-drag.
             let Ok(mut strip) = edge_strip(window, request.edge, request.percent, panel.registered)
             else {
                 return;
             };
-            let full = docked > 0 && dock::fills(strip, request.edge, docked, spacing);
+            let full = dock::reserves(strip, request.edge, docked, spacing, maximized);
             if full != panel.registered {
                 if full {
                     let mut data = appbar(window);
@@ -971,9 +1054,17 @@ fn update(window: HWND) {
                 }
             });
             panel.rect = dock::occupied(strip, request.edge, request.fill, count, spacing);
+            // Off top, the panel sits beneath every other window, so floating
+            // windows cover it, but it comes up while a window is dragged onto
+            // it or pick mode numbers its previews.
+            panel.on_top = request.on_top || request.dragging || request.numbered;
             let _ = SetWindowPos(
                 window,
-                Some(HWND_TOPMOST),
+                Some(if panel.on_top {
+                    HWND_TOPMOST
+                } else {
+                    beneath_windows(window, panel.overlay)
+                }),
                 panel.rect.x,
                 panel.rect.y,
                 panel.rect.width,
@@ -1038,7 +1129,7 @@ fn update(window: HWND) {
                 area = area.map(|area| dock::shrink_to(area, request.edge, &shown));
             }
             let _ = InvalidateRect(Some(window), None, true);
-            place_overlay(panel);
+            place_overlay(window, panel);
         }
         lock().layout = Some(DockLayout {
             panel: panel.rect,
@@ -1293,22 +1384,38 @@ fn active_preview(panel: &Panel) -> Option<Rect> {
 ///
 /// # Safety
 /// Called on the panel's thread, which owns the overlay.
-unsafe fn place_overlay(panel: &Panel) {
+unsafe fn place_overlay(window: HWND, panel: &Panel) {
     if panel.overlay.is_invalid() {
         return;
     }
-    // SAFETY: The overlay belongs to this thread.
+    // SAFETY: The overlay and the panel window belong to this thread.
     unsafe {
         let numbers = panel.numbered && !panel.slots.is_empty();
         if numbers || active_preview(panel).is_some() {
+            // Right above the panel, beneath whatever covers it: placed after
+            // the window just above the panel, unless it already is that window.
+            let (after, keep) = if panel.on_top {
+                (HWND_TOPMOST, false)
+            } else {
+                match GetWindow(window, GW_HWNDPREV) {
+                    Ok(above) if above == panel.overlay => (HWND_TOP, true),
+                    Ok(above) => (above, false),
+                    Err(_) => (HWND_TOP, false),
+                }
+            };
+            let order = if keep {
+                SWP_NOZORDER
+            } else {
+                SET_WINDOW_POS_FLAGS(0)
+            };
             let _ = SetWindowPos(
                 panel.overlay,
-                Some(HWND_TOPMOST),
+                Some(after),
                 panel.rect.x,
                 panel.rect.y,
                 panel.rect.width,
                 panel.rect.height,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW | order,
             );
             let _ = InvalidateRect(Some(panel.overlay), None, true);
         } else {

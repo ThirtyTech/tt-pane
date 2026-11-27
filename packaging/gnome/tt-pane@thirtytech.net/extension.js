@@ -22,7 +22,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const BUS_NAME = 'net.thirtytech.TtPane';
 const OBJECT_PATH = '/net/thirtytech/TtPane';
-const API_VERSION = 5;
+const API_VERSION = 6;
 
 const INTERFACE = `<node>
   <interface name="net.thirtytech.TtPane">
@@ -70,6 +70,7 @@ const INTERFACE = `<node>
       <arg type="(iiii)" direction="out" name="monitor"/>
       <arg type="(iiii)" direction="out" name="work_area"/>
       <arg type="b" direction="out" name="shown"/>
+      <arg type="b" direction="out" name="maximized"/>
     </method>
     <method name="DockWindow">
       <arg type="t" direction="in" name="handle"/>
@@ -112,6 +113,7 @@ const INTERFACE = `<node>
       <arg type="t" direction="in" name="active"/>
       <arg type="b" direction="in" name="highlight"/>
       <arg type="b" direction="in" name="numbered"/>
+      <arg type="b" direction="in" name="on_top"/>
     </method>
     <method name="DockHidePanel"/>
     <method name="DockEvents">
@@ -187,6 +189,16 @@ let dock = null;
 
 function isDocked(window) {
     return dock !== null && dock.marked.has(dockHandle(window));
+}
+
+// A window maximized on the primary monitor, where the dock sits.
+function maximizedOnPrimary() {
+    const primary = Main.layoutManager.primaryIndex;
+    return global.get_window_actors().some(actor => {
+        const window = actor.get_meta_window();
+        return window && isApplication(window) && isShowing(window) && !window.is_fullscreen() &&
+            !isDocked(window) && isMaximized(window) && window.get_monitor() === primary;
+    });
 }
 
 // A restored application window tt-pane may move or focus without restoring it.
@@ -518,7 +530,9 @@ class Dock {
         });
     }
 
-    showPanel(edge, panel, reserve, slots, drop, active, highlight, numbered) {
+    showPanel(edge, panel, reserve, slots, drop, active, highlight, numbered, onTop) {
+        if (this.panel && this.panelOnTop !== onTop)
+            this.removePanel();
         if (!this.panel) {
             this.panel = new St.Widget({reactive: true, name: 'tt-pane-dock'});
             this.panel.connect('button-press-event', (_actor, event) => this.press(event));
@@ -532,7 +546,17 @@ class Dock {
             });
             this.panel.add_child(this.dropSlot);
             this.panel.add_child(this.frame);
-            Main.layoutManager.addChrome(this.panel, {affectsInputRegion: true, trackFullscreen: true});
+            const chrome = {affectsInputRegion: true, trackFullscreen: true};
+            if (onTop) {
+                Main.layoutManager.addChrome(this.panel, chrome);
+            } else {
+                // Among the windows, beneath all of them: Mutter keeps window
+                // actors above other children as it restacks, and the desktop
+                // background below.
+                global.window_group.insert_child_above(this.panel, Main.layoutManager._backgroundGroup);
+                Main.layoutManager.trackChrome(this.panel, chrome);
+            }
+            this.panelOnTop = onTop;
         }
         this.panel.set_position(panel[0], panel[1]);
         this.panel.set_size(panel[2], panel[3]);
@@ -558,14 +582,7 @@ class Dock {
     }
 
     hidePanel() {
-        for (const preview of this.previews.values())
-            this.dropPreview(preview);
-        this.previews.clear();
-        if (this.panel) {
-            Main.layoutManager.removeChrome(this.panel);
-            this.panel.destroy();
-            this.panel = null;
-        }
+        this.removePanel();
         if (this.strut) {
             Main.layoutManager.removeChrome(this.strut);
             this.strut.destroy();
@@ -576,6 +593,23 @@ class Dock {
         this.shown = [];
         this.pressed = null;
         this.reorderTo = null;
+    }
+
+    // Remove the panel and its previews, leaving the reserved strip.
+    removePanel() {
+        for (const preview of this.previews.values())
+            this.dropPreview(preview);
+        this.previews.clear();
+        if (!this.panel)
+            return;
+        if (this.panelOnTop)
+            Main.layoutManager.removeChrome(this.panel);
+        else
+            Main.layoutManager.untrackChrome(this.panel);
+        this.panel.destroy();
+        this.panel = null;
+        this.dropSlot = null;
+        this.frame = null;
     }
 
     dropPreview(preview) {
@@ -866,14 +900,16 @@ class Service {
         ];
     }
 
-    // The dock's monitor and work area, and whether the panel is shown, for
+    // The dock's monitor and work area, whether the panel is shown, and whether
+    // a window is maximized there, which the panel then reserves space beside, for
     // the tt-pane tray that shows the dock. The caller becomes the dock's
     // owner: if it goes away, the docked windows come back.
     DockHoldAsync(_params, invocation) {
         try {
             dock.own(invocation.get_sender());
             const [monitor, work] = this.DockMonitor();
-            invocation.return_value(new GLib.Variant('((iiii)(iiii)b)', [monitor, work, dock.panel !== null]));
+            invocation.return_value(new GLib.Variant('((iiii)(iiii)bb)',
+                [monitor, work, dock.panel !== null, maximizedOnPrimary()]));
         } catch (error) {
             invocation.return_error_literal(Gio.DBusError, Gio.DBusError.FAILED, String(error));
         }
@@ -906,8 +942,8 @@ class Service {
         Main.activateWindow(dockWindow(handle));
     }
 
-    DockPanel(edge, panel, reserve, slots, drop, active, highlight, numbered) {
-        dock.showPanel(edge, panel, reserve, slots, drop, active, highlight, numbered);
+    DockPanel(edge, panel, reserve, slots, drop, active, highlight, numbered, onTop) {
+        dock.showPanel(edge, panel, reserve, slots, drop, active, highlight, numbered, onTop);
     }
 
     DockHidePanel() {

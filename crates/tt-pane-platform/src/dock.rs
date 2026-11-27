@@ -77,6 +77,8 @@ pub struct DockRequest {
     pub numbered: bool,
     /// The window gaps, which the previews are laid out with.
     pub gaps: crate::geometry::SnapGaps,
+    /// Keep the panel above floating windows. Off, they can cover it.
+    pub on_top: bool,
 }
 
 /// Where the panel and its slots ended up, in screen pixels. There is no
@@ -301,6 +303,22 @@ pub fn fills(strip: Rect, edge: DockEdge, count: usize, spacing: Spacing) -> boo
     } else {
         used.height >= strip.height
     }
+}
+
+/// Whether the panel reserves its whole strip with the system, as the taskbar
+/// does: once `docked` windows fill the edge, or while a window is maximized
+/// on the dock's monitor, which the system then fits beside the panel instead
+/// of under it. A short panel otherwise reserves nothing, since the system
+/// reserves its thickness along the entire edge however short it is, and a
+/// drag alone never reserves, so other windows don't move mid-drag.
+pub fn reserves(
+    strip: Rect,
+    edge: DockEdge,
+    docked: usize,
+    spacing: Spacing,
+    maximized: bool,
+) -> bool {
+    docked > 0 && (maximized || fills(strip, edge, docked, spacing))
 }
 
 /// Slots in fill order: the first docked window sits at the `fill` end.
@@ -760,6 +778,12 @@ mod tests {
         assert!(!fills(strip, DockEdge::Top, 1, SPACING));
         assert!(!fills(strip, DockEdge::Top, 10, SPACING));
         assert!(fills(strip, DockEdge::Top, 11, SPACING));
+        // A maximized window makes even a short panel reserve its strip, so
+        // the window fits beside it; with nothing docked there is none.
+        assert!(!reserves(strip, DockEdge::Top, 1, SPACING, false));
+        assert!(reserves(strip, DockEdge::Top, 1, SPACING, true));
+        assert!(reserves(strip, DockEdge::Top, 11, SPACING, false));
+        assert!(!reserves(strip, DockEdge::Top, 0, SPACING, true));
 
         let side = panel_rect(MONITOR, DockEdge::Right, 10);
         let column = occupied(side, DockEdge::Right, DockFill::End, 1, SPACING);
