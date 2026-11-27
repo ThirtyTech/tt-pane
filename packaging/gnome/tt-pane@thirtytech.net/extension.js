@@ -249,6 +249,14 @@ const EDGE_BOTTOM = 3;
 // Meta.is_wayland_compositor went away with X11 sessions in GNOME 49.
 const IS_X11 = typeof Meta.is_wayland_compositor === 'function' && !Meta.is_wayland_compositor();
 
+// Chrome options for this shell. The input region only matters to X11
+// sessions, and GNOME 50, which has none, rejects the option.
+function chromeParams(params) {
+    if (typeof Meta.is_wayland_compositor !== 'function')
+        delete params.affectsInputRegion;
+    return params;
+}
+
 // The handle tt-pane knows a window by in the dock: its X window ID on X11,
 // which the rest of tt-pane uses there, or Mutter's window ID on Wayland.
 function dockHandle(window) {
@@ -546,7 +554,7 @@ class Dock {
             });
             this.panel.add_child(this.dropSlot);
             this.panel.add_child(this.frame);
-            const chrome = {affectsInputRegion: true, trackFullscreen: true};
+            const chrome = chromeParams({affectsInputRegion: true, trackFullscreen: true});
             if (onTop) {
                 Main.layoutManager.addChrome(this.panel, chrome);
             } else {
@@ -565,7 +573,7 @@ class Dock {
         if (hasArea(reserve)) {
             if (!this.strut) {
                 this.strut = new St.Widget({reactive: false});
-                Main.layoutManager.addChrome(this.strut, {affectsStruts: true, affectsInputRegion: false});
+                Main.layoutManager.addChrome(this.strut, chromeParams({affectsStruts: true, affectsInputRegion: false}));
             }
             this.strut.set_position(reserve[0], reserve[1]);
             this.strut.set_size(reserve[2], reserve[3]);
