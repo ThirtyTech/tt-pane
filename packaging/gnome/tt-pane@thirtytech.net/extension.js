@@ -909,7 +909,7 @@ class Service {
     }
 
     // The dock's monitor and work area, whether the panel is shown, and whether
-    // a window is maximized there, which the panel then reserves space beside, for
+    // a window is maximized there, which then covers a short panel, for
     // the tt-pane tray that shows the dock. The caller becomes the dock's
     // owner: if it goes away, the docked windows come back.
     DockHoldAsync(_params, invocation) {

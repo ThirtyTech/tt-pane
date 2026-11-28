@@ -154,7 +154,8 @@ fn without_reserved(work: Rect, reserved: Option<Rect>, edge: DockEdge) -> Rect 
 }
 
 /// The panel's layout for `request` on a monitor with `work` area (without
-/// the panel's own reservation), with or without a `maximized` window on it:
+/// the panel's own reservation), with or without a `maximized` window on it,
+/// which covers a short panel:
 /// the panel, the strip it reserves, and what it shows.
 fn lay_out(
     request: &DockRequest,
@@ -169,7 +170,7 @@ fn lay_out(
     }
     let spacing = dock::Spacing::from_gaps(request.gaps);
     let strip = dock::strip_within(monitor, work, request.edge, request.percent);
-    let full = dock::reserves(strip, request.edge, docked, spacing, maximized);
+    let full = dock::reserves(strip, request.edge, docked, spacing);
     let reserve = full.then_some(strip);
     let panel = dock::occupied(strip, request.edge, request.fill, count, spacing);
     let rects = dock::slots_from(panel, request.edge, request.fill, count, spacing);
@@ -198,9 +199,9 @@ fn lay_out(
         active: request.active.unwrap_or(0),
         highlight: request.highlight,
         numbered: request.numbered,
-        // Off top, the panel comes up while a window is dragged onto it or
-        // pick mode numbers its previews.
-        on_top: request.on_top || request.dragging || request.numbered,
+        // GNOME hides the panel over full-screen windows itself, since it
+        // tracks them as chrome.
+        on_top: dock::above_windows(request, full, maximized, false),
     };
     Some((DockLayout { panel, slots, area }, sent, reserve))
 }
@@ -677,14 +678,24 @@ mod tests {
     }
 
     #[test]
-    fn a_maximized_window_makes_a_short_panel_reserve_its_strip() {
-        let (layout, sent, reserve) = lay_out(&request(vec![1, 2]), MONITOR, WORK, true).unwrap();
-        let strip = reserve.unwrap();
-        assert_eq!((strip.width, strip.y + strip.height), (1920, 1080));
-        assert_eq!(layout.area, Some(strip));
-        assert_eq!(sent.reserve, wire(strip));
-        // The panel stays as short as its windows need.
-        assert!(layout.panel.width < 1920);
+    fn a_maximized_window_covers_a_short_panel_but_not_a_full_one() {
+        let (_, sent, reserve) = lay_out(&request(vec![1, 2]), MONITOR, WORK, false).unwrap();
+        assert_eq!(reserve, None);
+        assert!(sent.on_top);
+        let (_, sent, reserve) = lay_out(&request(vec![1, 2]), MONITOR, WORK, true).unwrap();
+        assert_eq!(reserve, None);
+        assert!(!sent.on_top);
+        // A full panel reserves its strip, so the maximized window fits beside it.
+        let many: Vec<u64> = (1..=20).collect();
+        let (_, sent, reserve) = lay_out(&request(many), MONITOR, WORK, true).unwrap();
+        assert!(reserve.is_some());
+        assert!(sent.on_top);
+        // Pick mode still brings a covered panel up.
+        let picking = DockRequest {
+            numbered: true,
+            ..request(vec![1, 2])
+        };
+        assert!(lay_out(&picking, MONITOR, WORK, true).unwrap().1.on_top);
     }
 
     #[test]

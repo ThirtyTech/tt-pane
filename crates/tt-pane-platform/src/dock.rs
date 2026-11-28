@@ -306,19 +306,22 @@ pub fn fills(strip: Rect, edge: DockEdge, count: usize, spacing: Spacing) -> boo
 }
 
 /// Whether the panel reserves its whole strip with the system, as the taskbar
-/// does: once `docked` windows fill the edge, or while a window is maximized
-/// on the dock's monitor, which the system then fits beside the panel instead
-/// of under it. A short panel otherwise reserves nothing, since the system
-/// reserves its thickness along the entire edge however short it is, and a
-/// drag alone never reserves, so other windows don't move mid-drag.
-pub fn reserves(
-    strip: Rect,
-    edge: DockEdge,
-    docked: usize,
-    spacing: Spacing,
-    maximized: bool,
-) -> bool {
-    docked > 0 && (maximized || fills(strip, edge, docked, spacing))
+/// does: only once `docked` windows fill the edge. A short panel reserves
+/// nothing, since the system reserves its thickness along the entire edge
+/// however short it is, and a drag alone never reserves, so other windows
+/// don't move mid-drag.
+pub fn reserves(strip: Rect, edge: DockEdge, docked: usize, spacing: Spacing) -> bool {
+    docked > 0 && fills(strip, edge, docked, spacing)
+}
+
+/// Whether the panel stays above other windows. `on_top` keeps it above
+/// floating windows only: a `maximized` window on its monitor covers a panel
+/// that doesn't reserve its strip (`full`), and a `fullscreen` one covers it
+/// either way. It still comes up while a window is dragged onto it or pick
+/// mode numbers its previews.
+pub fn above_windows(request: &DockRequest, full: bool, maximized: bool, fullscreen: bool) -> bool {
+    let covered = fullscreen || (maximized && !full);
+    request.dragging || request.numbered || (request.on_top && !covered)
 }
 
 /// Slots in fill order: the first docked window sits at the `fill` end.
@@ -778,12 +781,40 @@ mod tests {
         assert!(!fills(strip, DockEdge::Top, 1, SPACING));
         assert!(!fills(strip, DockEdge::Top, 10, SPACING));
         assert!(fills(strip, DockEdge::Top, 11, SPACING));
-        // A maximized window makes even a short panel reserve its strip, so
-        // the window fits beside it; with nothing docked there is none.
-        assert!(!reserves(strip, DockEdge::Top, 1, SPACING, false));
-        assert!(reserves(strip, DockEdge::Top, 1, SPACING, true));
-        assert!(reserves(strip, DockEdge::Top, 11, SPACING, false));
-        assert!(!reserves(strip, DockEdge::Top, 0, SPACING, true));
+        // Only a full panel reserves its strip; with nothing docked there is none.
+        assert!(!reserves(strip, DockEdge::Top, 1, SPACING));
+        assert!(reserves(strip, DockEdge::Top, 11, SPACING));
+        assert!(!reserves(strip, DockEdge::Top, 0, SPACING));
+
+        // Always on top only keeps the panel above floating windows.
+        let request = DockRequest {
+            edge: DockEdge::Top,
+            fill: DockFill::Start,
+            percent: 10,
+            members: vec![1],
+            active: None,
+            dragging: false,
+            highlight: false,
+            numbered: false,
+            gaps: crate::geometry::SnapGaps { inner: 4, outer: 8 },
+            on_top: true,
+        };
+        assert!(above_windows(&request, false, false, false));
+        assert!(!above_windows(&request, false, true, false));
+        assert!(above_windows(&request, true, true, false));
+        assert!(!above_windows(&request, true, true, true));
+        assert!(!above_windows(&request, false, false, true));
+        let off = DockRequest {
+            on_top: false,
+            ..request.clone()
+        };
+        assert!(!above_windows(&off, false, false, false));
+        // A drag or pick mode brings it up regardless.
+        let picking = DockRequest {
+            numbered: true,
+            ..request
+        };
+        assert!(above_windows(&picking, false, false, true));
 
         let side = panel_rect(MONITOR, DockEdge::Right, 10);
         let column = occupied(side, DockEdge::Right, DockFill::End, 1, SPACING);

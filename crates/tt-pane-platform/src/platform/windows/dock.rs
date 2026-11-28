@@ -1,4 +1,5 @@
-//! The dock panel: an AppBar on the primary monitor, topmost unless turned off, that shows live DWM
+//! The dock panel: an AppBar on the primary monitor, above floating windows unless turned off and
+//! beneath maximized and full-screen ones, that shows live DWM
 //! thumbnails of docked windows. Docked windows are parked at 1080p nearly off
 //! screen, with a sliver under the panel so they keep drawing, and carry a property so every other
 //! tt-pane feature (tiling, centered groups, focus) leaves them alone.
@@ -41,8 +42,8 @@ struct Shared {
     picked: Option<u64>,
     /// Dock pick mode is on.
     picking: bool,
-    /// A window is maximized on the panel's monitor, as of the last request.
-    maximized: bool,
+    /// Windows covering the panel's monitor, as of the last request.
+    covering: Covering,
     window: usize,
     thread: Option<JoinHandle<()>>,
 }
@@ -54,7 +55,10 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     moves: Vec::new(),
     picked: None,
     picking: false,
-    maximized: false,
+    covering: Covering {
+        maximized: false,
+        fullscreen: false,
+    },
     window: 0,
     thread: None,
 });
@@ -87,16 +91,16 @@ fn hwnd(handle: u64) -> Result<HWND> {
 
 /// Show the panel, or update what it shows. The first call starts its thread.
 pub fn show_dock(request: DockRequest) -> Result<()> {
-    let maximized = maximized_on_primary();
+    let covering = covering_primary();
     let mut shared = lock();
     if shared.request.as_ref() == Some(&request)
-        && shared.maximized == maximized
+        && shared.covering == covering
         && shared.window != 0
     {
         return Ok(());
     }
     shared.request = Some(request);
-    shared.maximized = maximized;
+    shared.covering = covering;
     if shared.window != 0 {
         // SAFETY: Posting carries no pointers; a stale HWND is rejected by Win32.
         unsafe {
@@ -272,21 +276,39 @@ pub fn place_window(handle: u64, target: Rect) -> Result<Rect> {
     super::apply(Some(handle), &mut |_, _, _| Ok(target))
 }
 
-/// Whether a window other than a docked one is maximized on the primary
-/// monitor, where the panel sits. Windows on other virtual desktops are
-/// cloaked and don't count.
-fn maximized_on_primary() -> bool {
+/// Windows on the primary monitor, where the panel sits, that cover it.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Covering {
+    /// A window is maximized there.
+    maximized: bool,
+    /// A window covers the whole monitor, such as a full-screen video.
+    fullscreen: bool,
+}
+
+/// Which windows other than docked ones are maximized or full screen on the
+/// primary monitor. Windows on other virtual desktops are cloaked and don't
+/// count, nor do the desktop, tool windows and click-through overlays.
+fn covering_primary() -> Covering {
+    struct State {
+        primary: HMONITOR,
+        bounds: RECT,
+        found: Covering,
+    }
     unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> windows::core::BOOL {
         // SAFETY: EnumWindows passes a live top-level window and our live
-        // state synchronously; the cloaked flag is a live local.
+        // state synchronously; the cloaked flag, rect and class name buffer
+        // are live locals.
         unsafe {
-            let (primary, found) = &mut *(data.0 as *mut (HMONITOR, bool));
+            let state = &mut *(data.0 as *mut State);
             if !IsWindowVisible(window).as_bool()
-                || !IsZoomed(window).as_bool()
                 || IsIconic(window).as_bool()
                 || is_docked(window)
-                || MonitorFromWindow(window, MONITOR_DEFAULTTONULL) != *primary
+                || MonitorFromWindow(window, MONITOR_DEFAULTTONULL) != state.primary
             {
+                return true.into();
+            }
+            let style = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
+            if style & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0) != 0 {
                 return true.into();
             }
             let mut cloaked = 0u32;
@@ -299,20 +321,48 @@ fn maximized_on_primary() -> bool {
             if read.is_ok() && cloaked != 0 {
                 return true.into();
             }
-            *found = true;
-            false.into()
+            if IsZoomed(window).as_bool() {
+                state.found.maximized = true;
+            } else {
+                let mut rect = RECT::default();
+                let mut class = [0u16; 16];
+                let length = GetClassNameW(window, &mut class).max(0) as usize;
+                let class = String::from_utf16_lossy(&class[..length]);
+                let desktop = class == "Progman" || class == "WorkerW";
+                if !desktop
+                    && GetWindowRect(window, &mut rect).is_ok()
+                    && rect.left <= state.bounds.left
+                    && rect.top <= state.bounds.top
+                    && rect.right >= state.bounds.right
+                    && rect.bottom >= state.bounds.bottom
+                {
+                    state.found.fullscreen = true;
+                }
+            }
+            // Stop once both are found.
+            (!(state.found.maximized && state.found.fullscreen)).into()
         }
     }
-    // SAFETY: The callback only borrows the state for the duration of this call.
+    let _dpi = DpiContext::enter();
+    // SAFETY: The callback only borrows the state for the duration of this
+    // call; the monitor info buffer is a live local.
     unsafe {
-        let mut state = (
-            MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY),
-            false,
-        );
-        // Stopping at the first maximized window reports an error; the state
-        // has the answer either way.
+        let primary = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(primary, &mut info).as_bool() {
+            return Covering::default();
+        }
+        let mut state = State {
+            primary,
+            bounds: info.rcMonitor,
+            found: Covering::default(),
+        };
+        // Stopping early reports an error; the state has the answer either way.
         let _ = EnumWindows(Some(visit), LPARAM(&mut state as *mut _ as isize));
-        state.1
+        state.found
     }
 }
 
@@ -980,9 +1030,9 @@ fn thumbnail_source(source: HWND, width: i32, height: i32) -> RECT {
 }
 
 fn update(window: HWND) {
-    let (request, maximized) = {
+    let (request, covering) = {
         let shared = lock();
-        (shared.request.clone(), shared.maximized)
+        (shared.request.clone(), shared.covering)
     };
     let Some(request) = request else {
         // SAFETY: The window belongs to this thread.
@@ -1028,7 +1078,7 @@ fn update(window: HWND) {
             else {
                 return;
             };
-            let full = dock::reserves(strip, request.edge, docked, spacing, maximized);
+            let full = dock::reserves(strip, request.edge, docked, spacing);
             if full != panel.registered {
                 if full {
                     let mut data = appbar(window);
@@ -1054,10 +1104,10 @@ fn update(window: HWND) {
                 }
             });
             panel.rect = dock::occupied(strip, request.edge, request.fill, count, spacing);
-            // Off top, the panel sits beneath every other window, so floating
-            // windows cover it, but it comes up while a window is dragged onto
-            // it or pick mode numbers its previews.
-            panel.on_top = request.on_top || request.dragging || request.numbered;
+            // Off top, the panel sits beneath every other window, so floating,
+            // maximized and full-screen windows cover it.
+            panel.on_top =
+                dock::above_windows(&request, full, covering.maximized, covering.fullscreen);
             let _ = SetWindowPos(
                 window,
                 Some(if panel.on_top {
