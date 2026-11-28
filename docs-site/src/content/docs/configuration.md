@@ -48,7 +48,7 @@ glow_enabled = true
 glow_color = "#F2F0E8"
 
 [animation]
-enabled = false
+enabled = true
 duration_ms = 160
 
 [dock]
@@ -80,7 +80,7 @@ Old `include_obscured = false` settings migrate to 50%, and `true` or an omitted
 
 ## Tiling (experimental)
 
-**Settings → Tiling → Tile windows automatically** enables dwindle tiling on Windows, macOS, GNOME on Wayland and X11 (see [platform notes](/tt-pane/platforms/)). It defaults to **Off**, including existing configurations. **Save changes** activates the setting and tiles already-open eligible windows on the current virtual desktop, Space or workspace. Turn it off and save to leave windows where they are. Keep the tray app running for automatic updates (polled every 100 ms); standalone CLI actions reconcile once.
+**Settings → Tiling → Tile windows automatically** enables dwindle tiling on Windows, macOS, GNOME on Wayland and X11 (see [platform notes](/tt-pane/platforms/)). It defaults to **On**. A configuration saved by an earlier version already lists `enabled = false`, so it keeps snaps instant until you turn the setting on. **Save changes** activates the setting and tiles already-open eligible windows on the current virtual desktop, Space or workspace. Turn it off and save to leave windows where they are. Keep the tray app running for automatic updates (polled every 100 ms); standalone CLI actions reconcile once.
 
 ```toml
 [tiling]
@@ -114,9 +114,9 @@ Sizing is unchanged: the selected window restores its saved size, background mem
 
 Changes apply on the next placement; existing windows are not rearranged when saving unless experimental automatic tiling is active. Repeated growth retains margins, width expansion stops at the inset work-area edge, and filling a saved strip beside a snapped window leaves inner spacing. Center placement and floating center groups retain their existing geometry. Background focus navigation recognizes both inset tiles and native edge snaps.
 
-## Animated snapping (experimental)
+## Animated snapping
 
-**Settings → Snapping → Animation → Animate snapping** makes a snap glide the window to its new position instead of jumping. It works from any starting point: another snap, a window you placed yourself, or a maximized window. It applies to half, quarter, center, fill-work-area, width and growth actions on Windows, macOS, GNOME on Wayland and X11. It defaults to **Off**, including existing configurations.
+**Settings → Snapping → Animation → Animate snapping** makes a snap glide the window to its new position instead of jumping. It works from any starting point: another snap, a window you placed yourself, or a maximized window. It applies to half, quarter, center, fill-work-area, width and growth actions on Windows, macOS, GNOME on Wayland and X11. It defaults to **On**. A configuration saved by an earlier version already lists `enabled = false`, so it keeps snaps instant until you turn the setting on.
 
 The window moves on a fast-slow-fast curve: it leaves and arrives quickly and slows through the middle. A snap takes `duration_ms` (160 ms by default, 50–1000) in total; there is no Settings control for the duration yet. When the window is wider or taller than its target, it reaches the target size in the first 40% of the time, so the application lays itself out fewer times, and the edge that moves least stays put (from full width to the right half, the right edge doesn't move). Growing follows the normal curve. An application that is slow to redraw skips frames rather than slowing the snap down, and the window always ends exactly where an instant snap would put it.
 
@@ -142,7 +142,7 @@ The panel sits in its own corner and reserves no space. Snapped windows still st
 
 **Previews.** When you dock a window, it grows to 1920×1080 where it is (pulled fully onto the screen), gets a moment to redraw, and then moves almost entirely off the screen past the panel's fill corner, leaving an 8-pixel corner on screen under the panel. You see it flash at that size for a fraction of a second. It grows on screen because some applications, such as Explorer, leave anything they lay out off screen blank. The corner stays on screen because Chrome and other Chromium-based apps stop drawing a window that is completely off screen, which would freeze its preview; with the corner there, new mail or edits keep showing up in the preview. If that corner touches another monitor, the window instead peeks into an empty gap between your monitors, where no screen shows it, when your monitor layout has one along its outer edges. Each docked window parks a couple of pixels from the one before it, because Chrome also stops drawing a window that other windows cover completely. With no such gap, or with **Keep previews current** off, the window is parked completely off screen, and a Chrome window's preview stops updating. Its preview is a live thumbnail of that window that fills its slot. Slots are 16:9 and fill the panel's thickness, laid out with your [gaps](#snapped-window-gaps) like snapped windows: the outer gap from the screen's edge and corner, and twice the inner gap between previews; a window of another shape, such as one that comes back from the arena at its arena size, shows its middle, trimmed a little at the sides (or top and bottom) to fit, so previews keep the same size whatever shape their windows take. The panel has no background of its own: the previews sit straight on your desktop, and clicks on the space around them go through to the desktop. A window that changes its content while docked, for example Explorer opening another folder, may not draw the change until you bring it into the arena.
 
-**The arena.** Clicking a preview moves its window to the Center position in the arena (half the arena's width and height, centered) and focuses it; its preview is outlined, just inside its edges, while it's out. With [animated snapping](#animated-snapping-experimental) on, the window glides out of its preview, and glides back into it when it returns to the dock. Focusing any other window, by clicking it, with Alt + Tab or with the taskbar, sends it back to the dock. A window keeps its arena size while it's docked again, so its preview shows it at that size. Choosing a docked window with Alt + Tab or the taskbar brings it into the arena too. Only one docked window is out at a time.
+**The arena.** Clicking a preview moves its window to the Center position in the arena (half the arena's width and height, centered) and focuses it; its preview is outlined, just inside its edges, while it's out. With [animated snapping](#animated-snapping) on, the window glides out of its preview, and glides back into it when it returns to the dock. Focusing any other window, by clicking it, with Alt + Tab or with the taskbar, sends it back to the dock. A window keeps its arena size while it's docked again, so its preview shows it at that size. Choosing a docked window with Alt + Tab or the taskbar brings it into the arena too. Only one docked window is out at a time.
 
 **Reordering.** Drag a preview along the panel to give its window another place in the dock. The other previews move aside to show where it will land, and the dragged one is outlined. Let go over the panel to keep the new order, or anywhere off the panel to leave it as it was. A press that doesn't move past the system's drag distance is a click. From the keyboard, pick mode's **Shift** + arrows move the window that's out (see below). Docked windows park in their new order, and the order is kept when tt-pane restarts.
 
