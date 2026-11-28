@@ -141,7 +141,7 @@ pub struct WidthResize {
     pub percent: u32,
 }
 
-/// Experimental animated snapping. Off by default.
+/// Animated snapping. On by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Animation {
@@ -153,7 +153,7 @@ pub struct Animation {
 impl Default for Animation {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             duration_ms: 160,
         }
     }
@@ -1093,14 +1093,25 @@ mod gap_tests {
     use crate::geometry::SnapGaps;
 
     #[test]
-    fn animation_defaults_off_and_repairs_out_of_range_durations() {
+    fn animation_defaults_on_and_repairs_out_of_range_durations() {
         let config: Config = toml::from_str(
             "version = 1
 bindings = []",
         )
         .unwrap();
         assert_eq!(config.animation, Animation::default());
-        assert_eq!(config.animation.duration(), None);
+        assert_eq!(
+            config.animation.duration(),
+            Some(std::time::Duration::from_millis(160))
+        );
+        let off: Config = toml::from_str(
+            "version = 1
+bindings = []
+[animation]
+enabled = false",
+        )
+        .unwrap();
+        assert_eq!(off.animation.duration(), None);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(

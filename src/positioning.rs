@@ -503,7 +503,7 @@ fn apply_inner(
     let dock_panel = dock.as_ref().and_then(|d| d.panel());
     #[cfg(any(windows, target_os = "linux"))]
     let mut squeeze: Option<(String, Rect, Rect)> = None;
-    // Experimental: animate this single-window snap from its live bounds,
+    // Animate this single-window snap from its live bounds,
     // snapped or not. Tiling and group moves above and below stay instant.
     let actual = platform::with_snap_animation(config.animation.duration(), || {
         platform::apply_with(window, &mut |id, area, current| {

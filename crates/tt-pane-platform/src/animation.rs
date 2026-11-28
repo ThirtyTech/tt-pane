@@ -1,4 +1,4 @@
-//! Experimental animated snapping: frames between a window's current bounds
+//! Animated snapping: frames between a window's current bounds
 //! and its snap target. Pure geometry here; backends supply the native move.
 use crate::geometry::Rect;
 use anyhow::Result;

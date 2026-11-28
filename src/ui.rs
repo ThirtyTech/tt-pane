@@ -1272,7 +1272,7 @@ impl Settings {
             section(
                 "Animation",
                 [setting(
-                    "Animate snapping (experimental)",
+                    "Animate snapping",
                     "Glide the window to its new position, from a snap or anywhere else. A window larger than its target shrinks early, so the app relayouts fewer times.",
                     switch("animate-snapping", d.animation.enabled).on_click(cx.listener(
                         |this, _, _, cx| {
