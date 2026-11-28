@@ -185,7 +185,8 @@ pub struct Dock {
     /// drawing, which saves power (on battery, say) but freezes their previews.
     pub live_previews: bool,
     /// Keep the panel above floating windows. Off, floating windows can cover
-    /// it. Snapped and maximized windows keep clear of it either way.
+    /// it. Maximized and full-screen windows cover it either way, and snapped
+    /// windows keep clear of it.
     pub always_on_top: bool,
 }
 

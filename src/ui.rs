@@ -1521,7 +1521,7 @@ impl Settings {
                     )),
                     nested(setting(
                         "Always on top",
-                        "Keeps the panel above floating windows. Turn off to let floating windows cover it. Snapped and maximized windows keep clear of the panel either way. On by default.",
+                        "Keeps the panel above floating windows. Turn off to let floating windows cover it. Maximized and full-screen windows cover it either way, and snapped windows keep clear of it. On by default.",
                         switch("dock-always-on-top", dock.always_on_top).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.draft.dock.always_on_top = !this.draft.dock.always_on_top;
