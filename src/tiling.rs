@@ -552,6 +552,7 @@ fn lock(path: &Path) -> Result<File> {
 /// Whether automatic tiling is arranging windows now: on in the settings, or
 /// turned on with Toggle tiling. The `.tiling.json` sidecar outlives tiling
 /// being turned off, so its existence alone doesn't say.
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) fn active(config: &Config, path: &Path) -> bool {
     config.tiling.enabled
         || State::load(path).is_ok_and(|state| state.active || state.override_enabled == Some(true))
