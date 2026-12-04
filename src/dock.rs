@@ -149,6 +149,9 @@ pub(crate) struct Dock {
     /// foreground moves on, instead of popping straight back into the arena.
     #[serde(default)]
     settled: Option<u64>,
+    /// The foreground window as of the last observation.
+    #[serde(default)]
+    foreground: Option<u64>,
     /// What the docked windows take of the edge, as the tray last laid it out.
     /// Snaps in any process stop short of it.
     #[serde(default)]
@@ -514,6 +517,7 @@ impl Dock {
         let Some(foreground) = native.foreground() else {
             return Ok(());
         };
+        let previous = self.foreground.replace(foreground);
         if self.settled == Some(foreground) {
             return Ok(());
         }
@@ -522,6 +526,18 @@ impl Dock {
             return Ok(());
         }
         if self.contains(foreground) {
+            if previous.is_some_and(|previous| {
+                previous != foreground
+                    && !self.contains(previous)
+                    && (native.identity(previous).is_none() || native.minimized(previous))
+            }) {
+                // The window in front closed or minimized, and Windows handed
+                // the foreground to the next window down, a parked docked one.
+                // Nobody chose it, so it stays docked.
+                self.return_active(native)?;
+                self.settled = Some(foreground);
+                return Ok(());
+            }
             // Alt+Tab or the taskbar picked a docked window.
             return self.activate(native, foreground);
         }
@@ -1232,6 +1248,43 @@ mod tests {
         dock.step(&fake, &[]).unwrap();
         assert_eq!(dock.active(), Some(2));
         assert_eq!(fake.bounds(2), Action::Center.target(ARENA, ARENA));
+    }
+
+    #[test]
+    fn focus_falling_to_a_docked_window_when_the_front_one_closes_keeps_it_docked() {
+        let fake = Fake::with(&[1, 2, 3, 4]);
+        let mut dock = Dock::default();
+        dock.toggle(&fake, 1).unwrap();
+        dock.toggle(&fake, 2).unwrap();
+        dock.step(&fake, &[1]).unwrap();
+        fake.set_foreground(Some(3));
+        dock.step(&fake, &[]).unwrap();
+        assert_eq!(dock.active(), None);
+
+        // Closing the window in front hands the foreground to the docked one
+        // beneath it.
+        fake.windows.borrow_mut().remove(&3);
+        fake.set_foreground(Some(1));
+        dock.step(&fake, &[]).unwrap();
+        dock.step(&fake, &[]).unwrap();
+        assert_eq!(dock.active(), None);
+        assert_eq!(fake.bounds(1), PARKED);
+
+        // Minimizing the window in front does the same.
+        fake.set_foreground(Some(4));
+        dock.step(&fake, &[]).unwrap();
+        fake.minimized.borrow_mut().push(4);
+        fake.set_foreground(Some(2));
+        dock.step(&fake, &[]).unwrap();
+        assert_eq!(dock.active(), None);
+
+        // Choosing it afterwards still brings it out.
+        fake.minimized.borrow_mut().clear();
+        fake.set_foreground(Some(4));
+        dock.step(&fake, &[]).unwrap();
+        fake.set_foreground(Some(1));
+        dock.step(&fake, &[]).unwrap();
+        assert_eq!(dock.active(), Some(1));
     }
 
     #[test]
