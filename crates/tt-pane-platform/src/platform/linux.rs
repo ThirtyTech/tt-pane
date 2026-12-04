@@ -10,9 +10,9 @@ mod x11;
 
 pub use dock::{
     DockLayout, DockRequest, activate_handle, cursor_position, dock_layout, dock_monitor,
-    dock_parked, dock_picking, dock_running, docked_window, hide_dock, is_minimized, lift_window,
-    moving_window, park_window, pending_dock_pick, pick_dock, place_window, set_dock_picking,
-    set_docked, show_dock, stow_window, take_dock_clicks, take_dock_moves,
+    dock_parked, dock_picking, dock_running, docked_window, hide_dock, is_hidden, is_minimized,
+    lift_window, moving_window, park_window, pending_dock_pick, pick_dock, place_window,
+    set_dock_picking, set_docked, show_dock, stow_window, take_dock_clicks, take_dock_moves,
 };
 pub use gnome::{WindowSnapshot, is_gnome};
 

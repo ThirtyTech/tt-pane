@@ -187,6 +187,8 @@ pub(crate) trait Native {
     fn arena(&self) -> Result<Rect>;
     fn foreground(&self) -> Option<u64>;
     fn minimized(&self, handle: u64) -> bool;
+    /// Whether a window that still exists is hidden.
+    fn hidden(&self, handle: u64) -> bool;
     /// The member's preview slot, where an activated window starts its glide.
     fn slot(&self, handle: u64) -> Option<Rect>;
 }
@@ -529,9 +531,11 @@ impl Dock {
             if previous.is_some_and(|previous| {
                 previous != foreground
                     && !self.contains(previous)
-                    && (native.identity(previous).is_none() || native.minimized(previous))
+                    && (native.identity(previous).is_none()
+                        || native.minimized(previous)
+                        || native.hidden(previous))
             }) {
-                // The window in front closed or minimized, and Windows handed
+                // The window in front closed, hid or minimized, and Windows handed
                 // the foreground to the next window down, a parked docked one.
                 // Nobody chose it, so it stays docked.
                 self.return_active(native)?;
@@ -706,6 +710,9 @@ mod native {
         }
         fn minimized(&self, handle: u64) -> bool {
             platform::is_minimized(handle)
+        }
+        fn hidden(&self, handle: u64) -> bool {
+            platform::is_hidden(handle)
         }
         fn slot(&self, handle: u64) -> Option<Rect> {
             platform::dock_layout()?
@@ -1080,6 +1087,7 @@ mod tests {
         log: RefCell<Vec<String>>,
         foreground: RefCell<Option<u64>>,
         minimized: RefCell<Vec<u64>>,
+        hidden: RefCell<Vec<u64>>,
     }
 
     const PARKED: Rect = Rect {
@@ -1173,6 +1181,9 @@ mod tests {
         }
         fn minimized(&self, handle: u64) -> bool {
             self.minimized.borrow().contains(&handle)
+        }
+        fn hidden(&self, handle: u64) -> bool {
+            self.hidden.borrow().contains(&handle)
         }
         fn slot(&self, _handle: u64) -> Option<Rect> {
             Some(Rect {
@@ -1269,6 +1280,17 @@ mod tests {
         dock.step(&fake, &[]).unwrap();
         assert_eq!(dock.active(), None);
         assert_eq!(fake.bounds(1), PARKED);
+
+        // So does closing File Explorer, which only hides its window.
+        fake.windows
+            .borrow_mut()
+            .insert(5, ("win32:1:5".into(), ARENA));
+        fake.set_foreground(Some(5));
+        dock.step(&fake, &[]).unwrap();
+        fake.hidden.borrow_mut().push(5);
+        fake.set_foreground(Some(1));
+        dock.step(&fake, &[]).unwrap();
+        assert_eq!(dock.active(), None);
 
         // Minimizing the window in front does the same.
         fake.set_foreground(Some(4));

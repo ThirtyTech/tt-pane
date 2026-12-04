@@ -407,6 +407,12 @@ pub fn docked_window(handle: u64) -> Option<(String, Rect)> {
     exists.then(|| Some((window_id(handle)?, rect(frame))))?
 }
 
+/// Whether a window that still exists is hidden. GNOME Shell lists no hidden
+/// application windows: closing one destroys it.
+pub fn is_hidden(_handle: u64) -> bool {
+    false
+}
+
 pub fn is_minimized(handle: u64) -> bool {
     call::<_, (bool, Wire, bool)>("DockWindow", &(handle,))
         .is_ok_and(|(exists, _, minimized)| exists && minimized)
