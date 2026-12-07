@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Shrinking or expanding a centered window's width (**Ctrl+Alt+-** and **Ctrl+Alt+=**) no longer takes it out of its centered group. The window stays centered at its new width and returns to that width when focus comes back to it. Snapping it elsewhere still takes it out.
 - Animated snapping is no longer experimental and is now on by default: snaps glide the window into place over 160 ms. Turn it off with **Settings → Snapping → Animation → Animate snapping** (`[animation] enabled = false`). A configuration saved by an earlier version already lists `enabled = false`, so it keeps snaps instant until you turn the setting on.
 - Experimental: the dock no longer covers maximized or full-screen windows. A panel too short to fill its edge used to float over a maximized window's bottom (or side), and on Windows over full-screen windows such as a YouTube video. Now, while a window is maximized on the dock's monitor, a short panel drops beneath the other windows, so the maximized window covers it. On Windows a full-screen window covers the panel too, even once the panel fills its edge. A full panel still reserves its strip, so maximized windows fit beside it.
 - Experimental: **Settings → Dock → Always on top** (`[dock] always_on_top`, on by default) chooses whether the panel stays above floating windows. Off, floating windows can cover it, and it comes up only while you drag a window onto it or pick mode numbers its previews.
