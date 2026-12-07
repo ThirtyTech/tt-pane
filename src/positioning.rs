@@ -582,6 +582,12 @@ fn apply_inner(
                     Some(handle) => group.arrange(handle, config.center_layout),
                     None => Ok(()),
                 }
+            } else if action.adjusts_width()
+                && cycle.width_anchor == Some(HorizontalAnchor::Center)
+                && group.resize(&cycle.window, actual)
+            {
+                // A member resized around its center stays in its group.
+                group.refresh(config.center_layout)
             } else {
                 group.remove(&cycle.window);
                 group.refresh(config.center_layout)

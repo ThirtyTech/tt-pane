@@ -154,6 +154,16 @@ impl Group {
         self.release(id, "positioned with another action");
     }
 
+    /// Resizing a member's width around its center keeps it in the group at
+    /// its new size. Returns false when the window was not a member.
+    pub fn resize(&mut self, id: &str, bounds: Rect) -> bool {
+        if !self.members.iter().any(|m| m.id == id) {
+            return false;
+        }
+        self.register(id, bounds);
+        true
+    }
+
     pub fn register(&mut self, id: &str, bounds: Rect) {
         // X11 can inspect windows for tiling, but groups also need directional focus.
         if !platform::centered_groups_supported() {
@@ -746,6 +756,75 @@ mod tests {
             crate::positioning::apply(&config, &path, Action::Left, Some(handles[0])).unwrap();
             assert_eq!(Group::load(&path).unwrap().members.len(), 2);
             // Close/unavailable windows are pruned by the same live validation.
+        });
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "requires an interactive Windows desktop and briefly focuses disposable windows"]
+    fn native_width_resizes_keep_centered_members_in_their_group() {
+        platform::test_support::with_group_windows(|handles| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            let config = crate::config::Config::default();
+            for handle in handles {
+                crate::positioning::apply(&config, &path, Action::Center, Some(handle)).unwrap();
+            }
+            let before = Group::load(&path).unwrap();
+            assert_eq!(before.members.len(), 3);
+            let selected = before
+                .members
+                .iter()
+                .find(|m| m.handle == handles[2])
+                .unwrap();
+            let centered = selected.centered;
+            let area = selected.area;
+            // Shrinking and growing around the center keeps the member and its order.
+            for action in [
+                Action::ShrinkWidth,
+                Action::ExpandWidth,
+                Action::ShrinkWidth,
+            ] {
+                crate::positioning::apply(&config, &path, action, Some(handles[2])).unwrap();
+                let group = Group::load(&path).unwrap();
+                assert_eq!(
+                    group.handles(),
+                    before.handles(),
+                    "{action:?} evicted a member"
+                );
+                let member = group
+                    .members
+                    .iter()
+                    .find(|m| m.handle == handles[2])
+                    .unwrap();
+                let live = platform::window_snapshot(handles[2]).unwrap().unwrap();
+                assert_eq!(live.bounds, member.centered);
+                assert_eq!(
+                    crate::geometry::HorizontalAnchor::for_window(area, member.centered),
+                    crate::geometry::HorizontalAnchor::Center
+                );
+            }
+            let shrunk = Group::load(&path).unwrap();
+            let member = shrunk
+                .members
+                .iter()
+                .find(|m| m.handle == handles[2])
+                .unwrap();
+            assert!(member.centered.width < centered.width);
+            // The new size is what the member returns to after focus moves away and back.
+            crate::positioning::apply(&config, &path, Action::FocusRight, Some(handles[2]))
+                .unwrap();
+            crate::positioning::apply(&config, &path, Action::FocusLeft, Some(handles[0])).unwrap();
+            assert_eq!(
+                platform::window_snapshot(handles[2])
+                    .unwrap()
+                    .unwrap()
+                    .bounds,
+                member.centered
+            );
+            // Snapping elsewhere still takes it out.
+            crate::positioning::apply(&config, &path, Action::Left, Some(handles[2])).unwrap();
+            assert_eq!(Group::load(&path).unwrap().members.len(), 2);
         });
     }
     /// Every member is open and exactly where it was left.
