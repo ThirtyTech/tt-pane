@@ -42,7 +42,7 @@ Gaps come from tt-pane’s own resizing, not a scan of empty desktop space. Manu
 
 With the bottom window selected, Up grows it upward and shrinks its neighbor. A 50/50 split becomes 62.5/37.5. Down reverses the direction. With the top window selected, Up shrinks it and grows the bottom window.
 
-There is a **50/50 stop** when approaching or crossing equal heights; another press continues past it. Widths, outside edges, and existing gaps stay fixed. The step is independent of the width and growth settings.
+There is a **50/50 stop** when approaching or crossing equal heights; another press continues past it. Pressing the other arrow undoes the last press exactly, stop or not, so ↓ then ↑ always puts both windows back where they were, as long as neither was moved in between. Widths, outside edges, and existing gaps stay fixed. The step is independent of the width and growth settings.
 
 The neighbor must be visible, restored, on the same monitor, and directly above or below the selected window. Its left and right edges may each be a few pixels off, and the two may overlap by a few pixels, as DPI rounding and app frames leave them: up to the inner gap, and at least 4 pixels. The space between them can be up to twice the inner gap, and at least 16 pixels. With neighbors on both sides, the arrow chooses the side; with one neighbor, both arrows adjust that pair.
 
