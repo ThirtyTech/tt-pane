@@ -54,6 +54,10 @@ struct Cycle {
     width_anchor: Option<HorizontalAnchor>,
     #[serde(default)]
     gaps: Vec<Gap>,
+    /// Sizing presses on one window, newest last, each with the rect before it,
+    /// so a reversing press restores that rect exactly.
+    #[serde(default)]
+    undo: Vec<(Action, Rect)>,
 }
 
 impl Cycle {
@@ -78,6 +82,7 @@ impl Cycle {
             growth,
             width_anchor: None,
             gaps: Vec::new(),
+            undo: Vec::new(),
         })
     }
 
@@ -137,6 +142,36 @@ impl Cycle {
                 && near(p.last, current)
         });
         let base = previous.map_or(current, |p| p.base);
+        // Each step keeps the edge nearer the screen edge and stays inside the
+        // work area, so the reverse step can land elsewhere. A press that
+        // reverses the last one puts the window back exactly where it was.
+        let reverses = |pressed: Action| {
+            matches!(
+                (pressed, action),
+                (Action::SizeTaller, Action::SizeShorter)
+                    | (Action::SizeShorter, Action::SizeTaller)
+                    | (Action::SizeWider, Action::SizeNarrower)
+                    | (Action::SizeNarrower, Action::SizeWider)
+            )
+        };
+        let mut undo = previous.map_or_else(Vec::new, |p| p.undo.clone());
+        let last = match undo.last() {
+            Some(&(pressed, before)) if reverses(pressed) => {
+                undo.pop();
+                before
+            }
+            _ => {
+                let sized = action.sized_alone(area, current);
+                // A press that changes nothing leaves nothing to undo.
+                if sized != current {
+                    undo.push((action, current));
+                }
+                sized
+            }
+        };
+        if undo.len() > 32 {
+            undo.drain(..undo.len() - 32);
+        }
         Self {
             version: 1,
             window: window.to_owned(),
@@ -147,11 +182,12 @@ impl Cycle {
                 || !platform::is_edge_snapped(base, area, config.gaps),
                 |p| p.middle,
             ),
-            last: action.sized_alone(area, current),
+            last,
             step: 0,
             growth: config.growth,
             width_anchor: None,
             gaps: Vec::new(),
+            undo,
         }
     }
 
@@ -208,6 +244,7 @@ impl Cycle {
             growth: config.growth,
             width_anchor: Some(anchor),
             gaps: Vec::new(),
+            undo: Vec::new(),
         }
     }
 
@@ -255,6 +292,7 @@ impl Cycle {
             growth,
             width_anchor: None,
             gaps: Vec::new(),
+            undo: Vec::new(),
         }
     }
 }
@@ -463,17 +501,16 @@ fn apply_inner(
     let state_path = sidecar(&path, ".cycle.json");
     // With no window above or below to share a boundary with, Up/Down resize
     // the window alone: Up makes it shorter, Down taller.
-    let action = if action.adjusts_pair()
-        && !platform::resize_pair(window, action == Action::ResizeUp)?
-    {
-        if action == Action::ResizeUp {
-            Action::SizeShorter
+    let action =
+        if action.adjusts_pair() && !platform::resize_pair(window, action == Action::ResizeUp)? {
+            if action == Action::ResizeUp {
+                Action::SizeShorter
+            } else {
+                Action::SizeTaller
+            }
         } else {
-            Action::SizeTaller
-        }
-    } else {
-        action
-    };
+            action
+        };
     if action.adjusts_pair() {
         #[cfg(any(windows, target_os = "linux"))]
         {
@@ -678,6 +715,80 @@ mod tests {
         // Growing back to the original size leaves nothing to fill.
         let wider = size(Some(&first), Action::SizeWider, first.last);
         assert!(wider.gaps.is_empty());
+    }
+
+    #[test]
+    fn reversing_a_sizing_press_returns_the_window_exactly_where_it_was() {
+        let press = |previous: Option<Cycle>, action, current| {
+            let mut cycle = Cycle::size_alone(
+                previous.as_ref(),
+                "terminal",
+                action,
+                AREA,
+                current,
+                &Config::default(),
+            );
+            cycle.record_result(previous.as_ref(), cycle.last);
+            cycle
+        };
+        let run = |start: Rect, actions: &[Action]| {
+            let mut cycle: Option<Cycle> = None;
+            let mut current = start;
+            for &action in actions {
+                let next = press(cycle, action, current);
+                current = next.last;
+                cycle = Some(next);
+            }
+            current
+        };
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let starts = [
+            // Growing moves it nearer the bottom, so the step back keeps the
+            // other edge: it used to land 60 px lower than it started.
+            rect(-1800, 320, 800, 600),
+            CURRENT,
+        ];
+        let (taller, shorter) = (Action::SizeTaller, Action::SizeShorter);
+        let (wider, narrower) = (Action::SizeWider, Action::SizeNarrower);
+        for start in starts {
+            for presses in 1..=3 {
+                for (grow, shrink) in [(taller, shorter), (shorter, taller), (wider, narrower)] {
+                    let mut actions = vec![grow; presses];
+                    actions.extend(vec![shrink; presses]);
+                    assert_eq!(run(start, &actions), start, "{start:?} {actions:?}");
+                }
+            }
+        }
+        // Growing hits the work area's edge and is clamped; one press back
+        // still restores it, and a press that could grow no further isn't kept.
+        let clamped = rect(-1800, 60, 800, 1170);
+        assert_eq!(run(clamped, &[taller, shorter]), clamped);
+        assert_eq!(run(clamped, &[taller, taller, shorter]), clamped);
+        assert_eq!(run(clamped, &[shorter, shorter, taller, taller]), clamped);
+        // The old step landed elsewhere for the first start.
+        let start = starts[0];
+        let grown = taller.sized_alone(AREA, start);
+        assert_ne!(shorter.sized_alone(AREA, grown), start);
+        // A press that changes nothing doesn't have to be undone first.
+        let full = rect(-1800, AREA.y, 800, AREA.height);
+        let after = run(full, &[taller, shorter]);
+        assert_eq!(after, shorter.sized_alone(AREA, full));
+        // Pressing past the start keeps stepping, and a moved window starts over.
+        assert_eq!(
+            run(CURRENT, &[taller, shorter, shorter]),
+            shorter.sized_alone(AREA, CURRENT)
+        );
+        let moved = press(None, taller, CURRENT);
+        let elsewhere = rect(-1700, 200, 800, 600);
+        assert_eq!(
+            press(Some(moved), shorter, elsewhere).last,
+            shorter.sized_alone(AREA, elsewhere)
+        );
     }
 
     #[test]
