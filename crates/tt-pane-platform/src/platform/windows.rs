@@ -177,8 +177,12 @@ pub fn apply(
 }
 
 /// Discover live, visible neighbors rather than relying on saved placements.
-/// Returns false, moving nothing, when no window above or below pairs.
-pub fn resize_pair(handle: Option<u64>, up: bool) -> Result<bool> {
+/// Returns None, moving nothing, when no window above or below pairs.
+pub fn resize_pair(
+    handle: Option<u64>,
+    up: bool,
+    last: Option<&super::PairMove>,
+) -> Result<Option<super::PairMove>> {
     use windows::Win32::Foundation::LPARAM;
     use windows::core::BOOL;
     unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> BOOL {
@@ -250,15 +254,30 @@ pub fn resize_pair(handle: Option<u64>, up: bool) -> Result<bool> {
             .any(|(_, rect, _)| (rect.y < current.y) == up);
         candidates.retain(|(_, rect, _)| !preferred || (rect.y < current.y) == up);
         if candidates.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
         ensure!(
             candidates.len() == 1,
             "Multiple overlapping neighbors; shared boundary is ambiguous"
         );
-        let (neighbor, before, (target, neighbor_target)) = candidates[0];
+        let (neighbor, before, (mut target, mut neighbor_target)) = candidates[0];
+        let ids = (selected.0 as usize as u64, neighbor.0 as usize as u64);
+        let restored = last.is_some_and(|l| l.reversed_by(ids.0, ids.1, up, (current, before)));
+        if let Some(last) = last.filter(|_| restored) {
+            (target, neighbor_target) = last.before;
+        }
         apply_pair(selected, current, target, neighbor, before, neighbor_target)?;
-        Ok(true)
+        Ok(Some(super::PairMove {
+            selected: ids.0,
+            neighbor: ids.1,
+            up,
+            before: (current, before),
+            after: (
+                from_rect(read_bounds(selected)?.1),
+                from_rect(read_bounds(neighbor)?.1),
+            ),
+            restored,
+        }))
     }
 }
 

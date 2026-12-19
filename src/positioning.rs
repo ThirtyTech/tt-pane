@@ -501,16 +501,36 @@ fn apply_inner(
     let state_path = sidecar(&path, ".cycle.json");
     // With no window above or below to share a boundary with, Up/Down resize
     // the window alone: Up makes it shorter, Down taller.
-    let action =
-        if action.adjusts_pair() && !platform::resize_pair(window, action == Action::ResizeUp)? {
-            if action == Action::ResizeUp {
-                Action::SizeShorter
-            } else {
-                Action::SizeTaller
+    let action = if action.adjusts_pair() {
+        // Paired moves, newest last, so pressing back undoes each exactly.
+        let pair_path = sidecar(&path, ".pair.json");
+        let mut moves: Vec<platform::PairMove> = std::fs::read(&pair_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        match platform::resize_pair(window, action == Action::ResizeUp, moves.last())? {
+            Some(done) => {
+                if done.restored {
+                    moves.pop();
+                } else {
+                    moves.push(done);
+                }
+                if moves.len() > 32 {
+                    moves.drain(..moves.len() - 32);
+                }
+                let mut file = tempfile::NamedTempFile::new_in(parent)?;
+                file.write_all(&serde_json::to_vec(&moves)?)?;
+                file.persist(&pair_path)
+                    .map_err(|e| e.error)
+                    .context("Save paired resize state")?;
+                action
             }
-        } else {
-            action
-        };
+            None if action == Action::ResizeUp => Action::SizeShorter,
+            None => Action::SizeTaller,
+        }
+    } else {
+        action
+    };
     if action.adjusts_pair() {
         #[cfg(any(windows, target_os = "linux"))]
         {

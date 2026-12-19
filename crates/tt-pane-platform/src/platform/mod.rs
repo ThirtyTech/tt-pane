@@ -192,16 +192,56 @@ pub fn window_identity(_handle: u64) -> Option<String> {
     None
 }
 
-/// Move the shared boundary of a window and its vertical neighbor. Returns false,
-/// moving nothing, when no neighbor pairs (always, outside Windows), so the
-/// caller can resize the window alone instead.
-pub fn resize_pair(handle: Option<u64>, up: bool) -> Result<bool> {
+/// One shared-boundary move, with both windows' bounds before it and as read
+/// back after it, so the reverse press can put both back exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PairMove {
+    pub selected: u64,
+    pub neighbor: u64,
+    pub up: bool,
+    /// Selected, then neighbor.
+    pub before: (Rect, Rect),
+    pub after: (Rect, Rect),
+    /// This move undid the previous one rather than taking a step.
+    #[serde(default)]
+    pub restored: bool,
+}
+
+impl PairMove {
+    /// Whether a press in direction `up` on these two windows, with these
+    /// bounds, reverses this move: the windows are still where it left them.
+    pub fn reversed_by(&self, selected: u64, neighbor: u64, up: bool, now: (Rect, Rect)) -> bool {
+        // Fractional scaling and decoration rounding can differ by a pixel.
+        let near = |a: Rect, b: Rect| {
+            a.x.abs_diff(b.x) <= 2
+                && a.y.abs_diff(b.y) <= 2
+                && a.width.abs_diff(b.width) <= 2
+                && a.height.abs_diff(b.height) <= 2
+        };
+        self.up != up
+            && self.selected == selected
+            && self.neighbor == neighbor
+            && near(self.after.0, now.0)
+            && near(self.after.1, now.1)
+    }
+}
+
+/// Move the shared boundary of a window and its vertical neighbor. A press that
+/// reverses `last` restores both windows to where they were before it, so the
+/// 50/50 stop can't make the press back overshoot. Returns None, moving
+/// nothing, when no neighbor pairs (always, outside Windows), so the caller can
+/// resize the window alone instead.
+pub fn resize_pair(
+    handle: Option<u64>,
+    up: bool,
+    last: Option<&PairMove>,
+) -> Result<Option<PairMove>> {
     #[cfg(target_os = "windows")]
-    return windows::resize_pair(handle, up);
+    return windows::resize_pair(handle, up, last);
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (handle, up);
-        Ok(false)
+        let _ = (handle, up, last);
+        Ok(None)
     }
 }
 
@@ -296,5 +336,87 @@ pub fn focus_eligible_handles(handle: u64, visibility: FocusVisibility) -> Resul
     {
         let _ = (handle, visibility);
         anyhow::bail!("Directional window focus currently supports Windows and GNOME only")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::resize_vertical_pair;
+
+    /// What `windows::resize_pair` does with a stack of moves, minus Win32.
+    fn press(moves: &mut Vec<PairMove>, now: (Rect, Rect), up: bool) -> (Rect, Rect) {
+        let mut next = resize_vertical_pair(now.0, now.1, up).unwrap();
+        let restored = moves.last().is_some_and(|l| l.reversed_by(1, 2, up, now));
+        if restored {
+            next = moves.pop().unwrap().before;
+        } else {
+            moves.push(PairMove {
+                selected: 1,
+                neighbor: 2,
+                up,
+                before: now,
+                after: next,
+                restored,
+            });
+        }
+        next
+    }
+
+    #[test]
+    fn reversing_paired_presses_returns_both_windows_across_the_equal_stop() {
+        let rect = |y, height| Rect {
+            x: 20,
+            y,
+            width: 1895,
+            height,
+        };
+        // A terminal under a window the dock squeezed: within one step of equal,
+        // so the first press lands on 50/50 and the step back used to overshoot.
+        let start = (rect(1061, 1031), rect(226, 825));
+        let stepped = resize_vertical_pair(start.0, start.1, false).unwrap();
+        assert_eq!((stepped.0.height, stepped.1.height), (928, 928));
+        let back = resize_vertical_pair(stepped.0, stepped.1, true).unwrap();
+        assert_ne!(back, start);
+        for presses in 1..=3 {
+            for down_first in [true, false] {
+                let mut moves = Vec::new();
+                let mut now = start;
+                for up in [!down_first, down_first] {
+                    for _ in 0..presses {
+                        now = press(&mut moves, now, up);
+                    }
+                }
+                assert_eq!(now, start, "{presses} presses, down first: {down_first}");
+                assert!(moves.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_moved_window_or_another_pair_takes_a_normal_step() {
+        let rect = |y, height| Rect {
+            x: 0,
+            y,
+            width: 800,
+            height,
+        };
+        let before = (rect(400, 400), rect(0, 400));
+        let after = (rect(500, 300), rect(0, 500));
+        let last = PairMove {
+            selected: 1,
+            neighbor: 2,
+            up: false,
+            before,
+            after,
+            restored: false,
+        };
+        assert!(last.reversed_by(1, 2, true, after));
+        // Same direction again, another window, or a window dragged since.
+        assert!(!last.reversed_by(1, 2, false, after));
+        assert!(!last.reversed_by(1, 3, true, after));
+        assert!(!last.reversed_by(1, 2, true, (rect(520, 280), after.1)));
+        // A pixel of rounding still counts as where tt-pane left it.
+        assert!(last.reversed_by(1, 2, true, (rect(501, 299), after.1)));
     }
 }
