@@ -613,11 +613,12 @@ pub fn vertical_pair_distance(selected: Rect, candidate: Rect) -> Option<i64> {
 }
 
 /// Resize a vertically adjacent pair with matching horizontal edges (see
-/// `vertical_pair_fit`). Preserve the
-/// outside edges and the existing gap. The step is 25% of the selected window's current height.
-/// Approaching the midpoint snaps to equal heights within one standard half-height
-/// step, or whenever the ordinary step would cross it. Odd totals give bottom the extra pixel.
-/// Returns bounds in the same order as the inputs.
+/// `vertical_pair_fit`). Preserve the outside edges and the existing gap. Each
+/// press moves the shared boundary by the same number of pixels: 25% of half the
+/// pair's combined height, which a boundary move never changes, so shrinking and
+/// expanding undo each other. A press that would reach or cross the midpoint lands
+/// on equal heights instead. Odd totals give bottom the extra pixel. Returns bounds
+/// in the same order as the inputs.
 pub fn resize_vertical_pair(selected: Rect, neighbor: Rect, up: bool) -> Option<(Rect, Rect)> {
     vertical_pair_fit(selected, neighbor).ok()?;
     let selected_above = selected.y < neighbor.y;
@@ -626,14 +627,11 @@ pub fn resize_vertical_pair(selected: Rect, neighbor: Rect, up: bool) -> Option<
     } else {
         (neighbor, selected)
     };
-    let step = ((i64::from(selected.height) + 2) / 4).max(1);
-    let midpoint = (i64::from(top.height) + i64::from(bottom.height)) / 2;
-    let to_midpoint = midpoint - i64::from(top.height);
-    let midpoint_step = ((midpoint + 2) / 4).max(1);
+    let total = i64::from(top.height) + i64::from(bottom.height);
+    let step = ((total + 4) / 8).max(1);
+    let to_midpoint = total / 2 - i64::from(top.height);
     let mut delta = if up { -step } else { step };
-    // Include the return from a smaller selected window: its current 25% step
-    // can fall short of the midpoint after the initial 25% shrink.
-    if to_midpoint.signum() == delta.signum() && to_midpoint.abs() <= step.max(midpoint_step) {
+    if to_midpoint.signum() == delta.signum() && to_midpoint.abs() <= step {
         delta = to_midpoint;
     }
     let delta = delta.clamp(1 - i64::from(top.height), i64::from(bottom.height) - 1);
@@ -1123,7 +1121,7 @@ mod tests {
         );
     }
     #[test]
-    fn paired_resize_uses_selected_height_and_preserves_outer_edges() {
+    fn paired_resize_steps_a_quarter_of_half_the_pair_and_preserves_outer_edges() {
         for (y, height, gap) in [(-1000, 500, 0), (40, 501, 8)] {
             let top = Rect {
                 x: -1920,
@@ -1135,7 +1133,7 @@ mod tests {
                 y: y + height + gap,
                 ..top
             };
-            let step = (height + 2) / 4;
+            let step = (2 * height + 4) / 8;
             for selected_top in [false, true] {
                 let (selected, neighbor) = if selected_top {
                     (top, bottom)
@@ -1158,7 +1156,7 @@ mod tests {
     }
 
     #[test]
-    fn paired_resize_step_follows_the_selected_window_after_each_press() {
+    fn paired_resize_moves_the_boundary_the_same_distance_on_every_press() {
         let top = Rect {
             x: 0,
             y: 0,
@@ -1169,15 +1167,83 @@ mod tests {
         let (bottom, top) = resize_vertical_pair(bottom, top, true).unwrap();
         assert_eq!((bottom.height, top.height), (500, 300)); // 62.5 / 37.5
         let (bottom, top) = resize_vertical_pair(bottom, top, true).unwrap();
-        assert_eq!((bottom.height, top.height), (625, 175)); // Another 25% of selected height
+        assert_eq!((bottom.height, top.height), (600, 200)); // The same 100 px again
         let (bottom, top) = resize_vertical_pair(bottom, top, false).unwrap();
-        assert_eq!((bottom.height, top.height), (469, 331)); // Still outside midpoint hop
+        assert_eq!((bottom.height, top.height), (500, 300)); // Back where it was
         let (bottom, top) = resize_vertical_pair(bottom, top, false).unwrap();
-        assert_eq!((bottom.height, top.height), (400, 400)); // Stop at equal before crossing
+        assert_eq!((bottom.height, top.height), (400, 400)); // Equal again
         let (bottom, top) = resize_vertical_pair(bottom, top, false).unwrap();
         assert_eq!((bottom.height, top.height), (300, 500)); // Can continue past equal
         let (bottom, top) = resize_vertical_pair(bottom, top, true).unwrap();
         assert_eq!((bottom.height, top.height), (400, 400)); // Return from smaller side too
+    }
+
+    #[test]
+    fn shrinking_and_expanding_returns_an_uneven_pair_to_its_start() {
+        let mut checked = 0;
+        for (top_height, bottom_height) in [
+            (300, 500),
+            (250, 550),
+            (301, 500),
+            (550, 251),
+            (700, 300),
+            (100, 900),
+        ] {
+            for gap in [0, 8] {
+                let top = Rect {
+                    x: -1920,
+                    y: 40,
+                    width: 960,
+                    height: top_height,
+                };
+                let bottom = Rect {
+                    y: top.y + top_height + gap,
+                    height: bottom_height,
+                    ..top
+                };
+                let total = i64::from(top_height + bottom_height);
+                let step = (total + 4) / 8;
+                let offset = i64::from(top_height) - total / 2;
+                let smaller = i64::from(top_height.min(bottom_height));
+                // Up shrinks the top window: away from equal when the top one is already smaller.
+                let away_up = offset < 0;
+                for select_top in [false, true] {
+                    let start = if select_top {
+                        (top, bottom)
+                    } else {
+                        (bottom, top)
+                    };
+                    for presses in 1..=3 {
+                        for away_first in [true, false] {
+                            // Skip runs that hit the 1 px clamp or the 50/50 stop.
+                            let fits = if away_first {
+                                smaller - presses * step >= 1
+                            } else {
+                                offset.abs() > presses * step
+                            };
+                            if !fits {
+                                continue;
+                            }
+                            let first_up = away_first == away_up;
+                            let mut pair = start;
+                            for _ in 0..presses {
+                                pair = resize_vertical_pair(pair.0, pair.1, first_up).unwrap();
+                            }
+                            assert_ne!(pair, start);
+                            for _ in 0..presses {
+                                pair = resize_vertical_pair(pair.0, pair.1, !first_up).unwrap();
+                            }
+                            assert_eq!(
+                                pair, start,
+                                "{top_height}/{bottom_height}, gap {gap}, {presses} presses, away first {away_first}"
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked >= 20, "only {checked} round trips checked");
     }
 
     #[test]
