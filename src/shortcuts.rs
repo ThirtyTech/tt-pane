@@ -140,6 +140,21 @@ fn resize_keys() -> Vec<(HotKey, Option<Action>)> {
     ]
     .into_iter()
     .map(|(code, action)| (HotKey::new(None, code), action))
+    // Shift pulls in the window's edge on that side, leaving a gap.
+    .chain(
+        [
+            (Code::KeyH, Action::TrimLeft),
+            (Code::ArrowLeft, Action::TrimLeft),
+            (Code::KeyJ, Action::TrimBottom),
+            (Code::ArrowDown, Action::TrimBottom),
+            (Code::KeyK, Action::TrimTop),
+            (Code::ArrowUp, Action::TrimTop),
+            (Code::KeyL, Action::TrimRight),
+            (Code::ArrowRight, Action::TrimRight),
+        ]
+        .into_iter()
+        .map(|(code, action)| (HotKey::new(Some(Modifiers::SHIFT), code), Some(action))),
+    )
     .collect()
 }
 
@@ -760,9 +775,26 @@ mod tests {
                 None
             );
         }
+        // Shift pulls in the window's edge on that side, in either mode.
+        let shift = |code| HotKey::new(Some(Modifiers::SHIFT), code).id();
+        let trims = [
+            (Code::KeyH, Action::TrimLeft),
+            (Code::KeyJ, Action::TrimBottom),
+            (Code::KeyK, Action::TrimTop),
+            (Code::KeyL, Action::TrimRight),
+            (Code::ArrowDown, Action::TrimBottom),
+        ];
+        for (code, action) in trims {
+            let step = shortcuts.event(shift(code), HotKeyState::Pressed, start);
+            assert_eq!(step.unwrap().action, action);
+        }
         // I switches to sizing the window alone, and back.
         shortcuts.event(id(Code::KeyI), HotKeyState::Pressed, start);
         assert!(shortcuts.resizing_individually());
+        for (code, action) in trims {
+            let step = shortcuts.event(shift(code), HotKeyState::Pressed, start);
+            assert_eq!(step.unwrap().action, action);
+        }
         for (code, action) in [
             (Code::KeyH, Action::SizeNarrower),
             (Code::KeyJ, Action::SizeTaller),

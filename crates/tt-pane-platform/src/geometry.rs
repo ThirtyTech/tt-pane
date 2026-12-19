@@ -140,6 +140,11 @@ pub enum Action {
     SizeWider,
     SizeShorter,
     SizeTaller,
+    /// Pull one edge of the window in, keeping the opposite edge fixed.
+    TrimTop,
+    TrimBottom,
+    TrimLeft,
+    TrimRight,
     /// Move the window into the dock panel, or take a docked one back out.
     Dock,
     /// A shortcut-only mode: digits, arrows or H/J/K/L bring docked windows out.
@@ -161,7 +166,7 @@ impl Action {
         Self::Maximize,
     ];
 
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 41] = [
         Self::Left,
         Self::Right,
         Self::Top,
@@ -197,6 +202,10 @@ impl Action {
         Self::SizeWider,
         Self::SizeShorter,
         Self::SizeTaller,
+        Self::TrimTop,
+        Self::TrimBottom,
+        Self::TrimLeft,
+        Self::TrimRight,
         Self::Dock,
         Self::DockPick,
     ];
@@ -239,7 +248,14 @@ impl Action {
     pub fn sizes_alone(self) -> bool {
         matches!(
             self,
-            Self::SizeNarrower | Self::SizeWider | Self::SizeShorter | Self::SizeTaller
+            Self::SizeNarrower
+                | Self::SizeWider
+                | Self::SizeShorter
+                | Self::SizeTaller
+                | Self::TrimTop
+                | Self::TrimBottom
+                | Self::TrimLeft
+                | Self::TrimRight
         )
     }
 
@@ -259,6 +275,42 @@ impl Action {
             (start.clamp(area_start, area_start + area_size - next), next)
         }
         let (dx, dy) = (area.width / 20, area.height / 20);
+        // A trim pulls the named edge in and keeps the opposite one where it is.
+        let trim = |start: i32, size: i32, area_size: i32, step: i32, from_start: bool| {
+            let next = (size - step).max((area_size / 10).max(1)).min(size);
+            (
+                if from_start {
+                    start + size - next
+                } else {
+                    start
+                },
+                next,
+            )
+        };
+        let mut trimmed = current;
+        match self {
+            Self::TrimTop | Self::TrimBottom => {
+                (trimmed.y, trimmed.height) = trim(
+                    current.y,
+                    current.height,
+                    area.height,
+                    dy,
+                    self == Self::TrimTop,
+                );
+                return trimmed;
+            }
+            Self::TrimLeft | Self::TrimRight => {
+                (trimmed.x, trimmed.width) = trim(
+                    current.x,
+                    current.width,
+                    area.width,
+                    dx,
+                    self == Self::TrimLeft,
+                );
+                return trimmed;
+            }
+            _ => {}
+        }
         let (dx, dy) = match self {
             Self::SizeNarrower => (-dx, 0),
             Self::SizeWider => (dx, 0),
@@ -312,6 +364,10 @@ impl Action {
             | Self::SizeWider
             | Self::SizeShorter
             | Self::SizeTaller
+            | Self::TrimTop
+            | Self::TrimBottom
+            | Self::TrimLeft
+            | Self::TrimRight
             | Self::Dock
             | Self::DockPick => None,
         }
@@ -353,6 +409,10 @@ impl Action {
             Self::SizeWider => "size-wider",
             Self::SizeShorter => "size-shorter",
             Self::SizeTaller => "size-taller",
+            Self::TrimTop => "trim-top",
+            Self::TrimBottom => "trim-bottom",
+            Self::TrimLeft => "trim-left",
+            Self::TrimRight => "trim-right",
             Self::Dock => "dock",
             Self::DockPick => "dock-pick",
 
@@ -396,6 +456,10 @@ impl Action {
             Self::SizeWider => "Make window wider",
             Self::SizeShorter => "Make window shorter",
             Self::SizeTaller => "Make window taller",
+            Self::TrimTop => "Pull top edge down",
+            Self::TrimBottom => "Pull bottom edge up",
+            Self::TrimLeft => "Pull left edge right",
+            Self::TrimRight => "Pull right edge left",
             Self::Dock => "Dock / undock window",
             Self::DockPick => "Pick a docked window",
 
@@ -432,6 +496,10 @@ impl Action {
             | Self::SizeWider
             | Self::SizeShorter
             | Self::SizeTaller
+            | Self::TrimTop
+            | Self::TrimBottom
+            | Self::TrimLeft
+            | Self::TrimRight
             | Self::Dock
             | Self::DockPick => return current,
             Self::ShrinkWidth | Self::ExpandWidth => {
@@ -1515,6 +1583,50 @@ mod tests {
             assert_eq!((max.x, max.width), (LEFT.x, LEFT.width));
             assert_eq!(max.adjust_width(LEFT, anchor, 25), max);
         }
+    }
+
+    #[test]
+    fn trims_pull_in_one_edge_and_keep_the_opposite_one() {
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 2000,
+            height: 1200,
+        };
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let current = rect(100, 100, 800, 600);
+        // 5% of the work area: 60 px vertically, 100 px horizontally.
+        assert_eq!(
+            Action::TrimBottom.sized_alone(area, current),
+            rect(100, 100, 800, 540)
+        );
+        assert_eq!(
+            Action::TrimTop.sized_alone(area, current),
+            rect(100, 160, 800, 540)
+        );
+        assert_eq!(
+            Action::TrimLeft.sized_alone(area, current),
+            rect(200, 100, 700, 600)
+        );
+        assert_eq!(
+            Action::TrimRight.sized_alone(area, current),
+            rect(100, 100, 700, 600)
+        );
+        // A tenth of the work area is the floor, and the far edge still holds.
+        let short = rect(100, 100, 800, 130);
+        assert_eq!(
+            Action::TrimTop.sized_alone(area, short),
+            rect(100, 110, 800, 120)
+        );
+        let floor = rect(100, 100, 800, 120);
+        assert_eq!(Action::TrimTop.sized_alone(area, floor), floor);
+        assert_eq!(Action::TrimBottom.sized_alone(area, floor), floor);
+        assert!(Action::TrimTop.sizes_alone());
     }
 
     #[test]

@@ -213,6 +213,30 @@ contexts = ["workspace"]
 command = ["./target/plugin/release/tt-pane", "apply", "size-taller", "--json"]
 
 [[actions]]
+id = "trim-top"
+title = "Pull top edge down"
+contexts = ["workspace"]
+command = ["./target/plugin/release/tt-pane", "apply", "trim-top", "--json"]
+
+[[actions]]
+id = "trim-bottom"
+title = "Pull bottom edge up"
+contexts = ["workspace"]
+command = ["./target/plugin/release/tt-pane", "apply", "trim-bottom", "--json"]
+
+[[actions]]
+id = "trim-left"
+title = "Pull left edge right"
+contexts = ["workspace"]
+command = ["./target/plugin/release/tt-pane", "apply", "trim-left", "--json"]
+
+[[actions]]
+id = "trim-right"
+title = "Pull right edge left"
+contexts = ["workspace"]
+command = ["./target/plugin/release/tt-pane", "apply", "trim-right", "--json"]
+
+[[actions]]
 id = "dock"
 title = "Dock / undock window"
 contexts = ["workspace"]
