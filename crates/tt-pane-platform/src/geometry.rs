@@ -511,35 +511,121 @@ impl Action {
     }
 }
 
-/// Resize a vertically adjacent pair with matching horizontal edges. Preserve the
+/// Why two windows can't share a boundary for a paired vertical resize.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairRejection {
+    /// One of the windows has no area.
+    Empty,
+    /// The left or right edges are further apart than `slack` pixels.
+    EdgesMisaligned { left: i64, right: i64, slack: i64 },
+    /// The windows overlap vertically by more than `slack` pixels.
+    Overlap { overlap: i64, slack: i64 },
+    /// The space between the windows is larger than `max` pixels.
+    Gap { gap: i64, max: i64 },
+}
+
+impl std::fmt::Display for PairRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Empty => write!(f, "it has no area"),
+            Self::EdgesMisaligned { left, right, slack } => write!(
+                f,
+                "its edges don't line up with this window's: left edge off by {left} px, right edge off by {right} px (at most {slack} px allowed)"
+            ),
+            Self::Overlap { overlap, slack } => write!(
+                f,
+                "it overlaps this window by {overlap} px (at most {slack} px allowed)"
+            ),
+            Self::Gap { gap, max } => write!(
+                f,
+                "there are {gap} px between them (at most {max} px allowed)"
+            ),
+        }
+    }
+}
+
+/// Pixels by which paired windows' left and right edges may differ, and by which
+/// they may overlap: DPI rounding and app frames leave tt-pane's own tiles a few
+/// pixels off. Never below 4 px, and at least the configured inner gap.
+fn pair_slack() -> i64 {
+    i64::from(crate::SNAP_GAPS.get().inner).max(4)
+}
+
+/// The largest space between paired windows: twice the inner gap, at least 16 px.
+fn pair_max_gap() -> i64 {
+    i64::from(crate::SNAP_GAPS.get().inner * 2).max(16)
+}
+
+/// The vertical space between `a` and `b` (negative when they overlap), with the
+/// higher window first.
+fn vertical_gap(a: Rect, b: Rect) -> i64 {
+    let (top, bottom) = if a.y < b.y { (a, b) } else { (b, a) };
+    i64::from(bottom.y) - i64::from(top.y) - i64::from(top.height)
+}
+
+/// Check that `neighbor` sits directly above or below `selected` with matching
+/// left and right edges, so the two can share a boundary.
+pub fn vertical_pair_fit(selected: Rect, neighbor: Rect) -> Result<(), PairRejection> {
+    if selected.width <= 0 || neighbor.width <= 0 || selected.height <= 0 || neighbor.height <= 0 {
+        return Err(PairRejection::Empty);
+    }
+    let slack = pair_slack();
+    let left = (i64::from(selected.x) - i64::from(neighbor.x)).abs();
+    let right = (i64::from(selected.x) + i64::from(selected.width)
+        - i64::from(neighbor.x)
+        - i64::from(neighbor.width))
+    .abs();
+    if left > slack || right > slack {
+        return Err(PairRejection::EdgesMisaligned { left, right, slack });
+    }
+    let gap = vertical_gap(selected, neighbor);
+    if gap < -slack {
+        return Err(PairRejection::Overlap {
+            overlap: -gap,
+            slack,
+        });
+    }
+    let max = pair_max_gap();
+    if gap > max {
+        return Err(PairRejection::Gap { gap, max });
+    }
+    Ok(())
+}
+
+/// How far `candidate` is from pairing with `selected`, for explaining a refusal:
+/// `None` when it isn't above or below `selected` at all (no shared columns, or
+/// it covers most of `selected`, as a window behind it does).
+pub fn vertical_pair_distance(selected: Rect, candidate: Rect) -> Option<i64> {
+    let shared = i64::from(selected.x.saturating_add(selected.width))
+        .min(i64::from(candidate.x.saturating_add(candidate.width)))
+        - i64::from(selected.x).max(i64::from(candidate.x));
+    let gap = vertical_gap(selected, candidate);
+    let smaller = i64::from(selected.height.min(candidate.height));
+    if shared <= 0 || -gap * 2 > smaller {
+        return None;
+    }
+    let left = (i64::from(selected.x) - i64::from(candidate.x)).abs();
+    let right = (i64::from(selected.x) + i64::from(selected.width)
+        - i64::from(candidate.x)
+        - i64::from(candidate.width))
+    .abs();
+    Some(gap.abs() + left + right)
+}
+
+/// Resize a vertically adjacent pair with matching horizontal edges (see
+/// `vertical_pair_fit`). Preserve the
 /// outside edges and the existing gap. The step is 25% of the selected window's current height.
 /// Approaching the midpoint snaps to equal heights within one standard half-height
 /// step, or whenever the ordinary step would cross it. Odd totals give bottom the extra pixel.
 /// Returns bounds in the same order as the inputs.
 pub fn resize_vertical_pair(selected: Rect, neighbor: Rect, up: bool) -> Option<(Rect, Rect)> {
-    if selected.width <= 0
-        || neighbor.width <= 0
-        || selected.height <= 0
-        || neighbor.height <= 0
-        || selected.x.abs_diff(neighbor.x) > 2
-        || (i64::from(selected.x) + i64::from(selected.width)
-            - i64::from(neighbor.x)
-            - i64::from(neighbor.width))
-        .abs()
-            > 2
-    {
-        return None;
-    }
+    vertical_pair_fit(selected, neighbor).ok()?;
     let selected_above = selected.y < neighbor.y;
     let (top, bottom) = if selected_above {
         (selected, neighbor)
     } else {
         (neighbor, selected)
     };
-    let gap = i64::from(bottom.y) - i64::from(top.y) - i64::from(top.height);
-    if !(-2..=i64::from(crate::SNAP_GAPS.get().inner * 2).max(16)).contains(&gap) {
-        return None;
-    }
     let step = ((i64::from(selected.height) + 2) / 4).max(1);
     let midpoint = (i64::from(top.height) + i64::from(bottom.height)) / 2;
     let to_midpoint = midpoint - i64::from(top.height);
@@ -1157,6 +1243,179 @@ mod tests {
         assert_eq!(pair.0.height, 1);
         assert_eq!(pair.1.height, 999);
         assert_eq!(pair.1.y, 1);
+    }
+
+    #[test]
+    fn paired_resize_accepts_edges_and_overlaps_a_few_pixels_off() {
+        let top = Rect {
+            x: 0,
+            y: 0,
+            width: 500,
+            height: 500,
+        };
+        let bottom = Rect { y: 500, ..top };
+        for close in [
+            Rect { x: 3, ..bottom },
+            Rect { x: -4, ..bottom },
+            Rect {
+                width: 496,
+                ..bottom
+            },
+            Rect {
+                x: 2,
+                width: 501,
+                ..bottom
+            },
+            Rect { y: 496, ..bottom },
+            Rect { y: 516, ..bottom },
+        ] {
+            assert_eq!(vertical_pair_fit(top, close), Ok(()), "{close:?}");
+            let (a, b) = resize_vertical_pair(top, close, true).unwrap();
+            // Each window keeps its own left and right edges and the existing spacing.
+            assert_eq!((a.x, a.width), (top.x, top.width));
+            assert_eq!((b.x, b.width), (close.x, close.width));
+            assert_eq!(b.y - a.y - a.height, close.y - top.height);
+        }
+    }
+
+    #[test]
+    fn paired_resize_says_why_a_window_does_not_pair() {
+        let top = Rect {
+            x: 0,
+            y: 0,
+            width: 500,
+            height: 500,
+        };
+        let bottom = Rect { y: 500, ..top };
+        assert_eq!(
+            vertical_pair_fit(top, Rect { x: 5, ..bottom }),
+            Err(PairRejection::EdgesMisaligned {
+                left: 5,
+                right: 5,
+                slack: 4
+            })
+        );
+        assert_eq!(
+            vertical_pair_fit(
+                top,
+                Rect {
+                    width: 250,
+                    ..bottom
+                }
+            ),
+            Err(PairRejection::EdgesMisaligned {
+                left: 0,
+                right: 250,
+                slack: 4
+            })
+        );
+        assert_eq!(
+            vertical_pair_fit(top, Rect { y: 495, ..bottom }),
+            Err(PairRejection::Overlap {
+                overlap: 5,
+                slack: 4
+            })
+        );
+        assert_eq!(
+            vertical_pair_fit(top, Rect { y: 517, ..bottom }),
+            Err(PairRejection::Gap { gap: 17, max: 16 })
+        );
+        assert_eq!(
+            vertical_pair_fit(
+                top,
+                Rect {
+                    height: 0,
+                    ..bottom
+                }
+            ),
+            Err(PairRejection::Empty)
+        );
+        // Selected below works the same way.
+        assert_eq!(
+            vertical_pair_fit(Rect { y: 520, ..bottom }, top),
+            Err(PairRejection::Gap { gap: 20, max: 16 })
+        );
+    }
+
+    #[test]
+    fn closest_rejected_window_ignores_side_by_side_and_background_windows() {
+        let selected = Rect {
+            x: 0,
+            y: 500,
+            width: 500,
+            height: 500,
+        };
+        // Beside it, sharing no columns.
+        assert_eq!(
+            vertical_pair_distance(selected, Rect { x: 500, ..selected }),
+            None
+        );
+        // Behind it, covering it.
+        assert_eq!(
+            vertical_pair_distance(
+                selected,
+                Rect {
+                    y: 0,
+                    height: 1000,
+                    ..selected
+                }
+            ),
+            None
+        );
+        // A narrower window above, and one with a gap, are near misses.
+        let narrower = Rect {
+            y: 0,
+            width: 250,
+            ..selected
+        };
+        let spaced = Rect { y: -40, ..selected };
+        assert_eq!(vertical_pair_distance(selected, narrower), Some(250));
+        assert_eq!(vertical_pair_distance(selected, spaced), Some(40));
+    }
+
+    #[test]
+    fn pair_slack_follows_the_inner_gap() {
+        crate::set_snap_gaps(SnapGaps {
+            inner: 12,
+            outer: 0,
+        });
+        let top = Rect {
+            x: 0,
+            y: 0,
+            width: 500,
+            height: 500,
+        };
+        assert_eq!(
+            vertical_pair_fit(
+                top,
+                Rect {
+                    x: 10,
+                    y: 512,
+                    ..top
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            vertical_pair_fit(
+                top,
+                Rect {
+                    x: 13,
+                    y: 512,
+                    ..top
+                }
+            ),
+            Err(PairRejection::EdgesMisaligned {
+                left: 13,
+                right: 13,
+                slack: 12
+            })
+        );
+        assert_eq!(
+            vertical_pair_fit(top, Rect { y: 525, ..top }),
+            Err(PairRejection::Gap { gap: 25, max: 24 })
+        );
+        crate::set_snap_gaps(SnapGaps { inner: 0, outer: 0 });
     }
 
     const LEFT: Rect = Rect {

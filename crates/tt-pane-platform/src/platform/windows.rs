@@ -210,6 +210,8 @@ pub fn resize_pair(handle: Option<u64>, up: bool) -> Result<()> {
         let mut windows = Vec::<HWND>::new();
         EnumWindows(Some(collect), LPARAM(&mut windows as *mut _ as isize))?;
         let mut candidates = Vec::new();
+        // The nearest window above or below that didn't pair, to explain a refusal.
+        let mut closest: Option<(i64, Rect, crate::geometry::PairRejection)> = None;
         for window in windows {
             if window == selected
                 || window == GetDesktopWindow()
@@ -238,8 +240,22 @@ pub fn resize_pair(handle: Option<u64>, up: bool) -> Result<()> {
                 continue;
             };
             let neighbor = from_rect(bounds);
-            if let Some(targets) = crate::geometry::resize_vertical_pair(current, neighbor, up) {
-                candidates.push((window, neighbor, targets));
+            match crate::geometry::vertical_pair_fit(current, neighbor) {
+                Ok(()) => {
+                    if let Some(targets) =
+                        crate::geometry::resize_vertical_pair(current, neighbor, up)
+                    {
+                        candidates.push((window, neighbor, targets));
+                    }
+                }
+                Err(rejection) => {
+                    if let Some(distance) =
+                        crate::geometry::vertical_pair_distance(current, neighbor)
+                        && closest.is_none_or(|(best, _, _)| distance < best)
+                    {
+                        closest = Some((distance, neighbor, rejection));
+                    }
+                }
             }
         }
         // In a stack, prefer the neighbor in the arrow's direction. At an outer
@@ -248,10 +264,21 @@ pub fn resize_pair(handle: Option<u64>, up: bool) -> Result<()> {
             .iter()
             .any(|(_, rect, _)| (rect.y < current.y) == up);
         candidates.retain(|(_, rect, _)| !preferred || (rect.y < current.y) == up);
-        ensure!(
-            !candidates.is_empty(),
-            "No vertically adjacent window with matching left and right edges on this monitor"
-        );
+        if candidates.is_empty() {
+            match closest {
+                Some((_, neighbor, rejection)) => anyhow::bail!(
+                    "Can't resize up or down: the window {} {rejection}",
+                    if neighbor.y < current.y {
+                        "above"
+                    } else {
+                        "below"
+                    }
+                ),
+                None => anyhow::bail!(
+                    "Can't resize up or down: no window above or below this one on this monitor to share the boundary with"
+                ),
+            }
+        }
         ensure!(
             candidates.len() == 1,
             "Multiple overlapping neighbors; shared boundary is ambiguous"
