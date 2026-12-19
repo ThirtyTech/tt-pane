@@ -38,7 +38,7 @@ Gaps come from tt-pane’s own resizing, not a scan of empty desktop space. Manu
 
 ## Move a shared boundary — Windows
 
-**Ctrl + Alt + ↑ / ↓** moves a shared horizontal boundary by 25% of the selected window’s current height.
+**Ctrl + Alt + ↑ / ↓** moves a shared horizontal boundary by 25% of half the pair’s combined height. Every press moves it the same distance, so shrinking and expanding undo each other: from a 300/500 split, Up then Down returns to 300/500.
 
 With the bottom window selected, Up grows it upward and shrinks its neighbor. A 50/50 split becomes 62.5/37.5. Down reverses the direction. With the top window selected, Up shrinks it and grows the bottom window.
 
