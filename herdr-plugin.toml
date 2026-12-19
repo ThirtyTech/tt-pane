@@ -237,6 +237,30 @@ contexts = ["workspace"]
 command = ["./target/plugin/release/tt-pane", "apply", "trim-right", "--json"]
 
 [[actions]]
+id = "extend-top"
+title = "Push top edge up"
+contexts = ["workspace"]
+command = ["./target/plugin/release/tt-pane", "apply", "extend-top", "--json"]
+
+[[actions]]
+id = "extend-bottom"
+title = "Push bottom edge down"
+contexts = ["workspace"]
+command = ["./target/plugin/release/tt-pane", "apply", "extend-bottom", "--json"]
+
+[[actions]]
+id = "extend-left"
+title = "Push left edge left"
+contexts = ["workspace"]
+command = ["./target/plugin/release/tt-pane", "apply", "extend-left", "--json"]
+
+[[actions]]
+id = "extend-right"
+title = "Push right edge right"
+contexts = ["workspace"]
+command = ["./target/plugin/release/tt-pane", "apply", "extend-right", "--json"]
+
+[[actions]]
 id = "dock"
 title = "Dock / undock window"
 contexts = ["workspace"]

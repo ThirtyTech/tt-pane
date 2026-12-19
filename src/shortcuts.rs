@@ -155,6 +155,21 @@ fn resize_keys() -> Vec<(HotKey, Option<Action>)> {
         .into_iter()
         .map(|(code, action)| (HotKey::new(Some(Modifiers::SHIFT), code), Some(action))),
     )
+    // Ctrl pushes that edge out instead, undoing Shift.
+    .chain(
+        [
+            (Code::KeyH, Action::ExtendLeft),
+            (Code::ArrowLeft, Action::ExtendLeft),
+            (Code::KeyJ, Action::ExtendBottom),
+            (Code::ArrowDown, Action::ExtendBottom),
+            (Code::KeyK, Action::ExtendTop),
+            (Code::ArrowUp, Action::ExtendTop),
+            (Code::KeyL, Action::ExtendRight),
+            (Code::ArrowRight, Action::ExtendRight),
+        ]
+        .into_iter()
+        .map(|(code, action)| (HotKey::new(Some(Modifiers::CONTROL), code), Some(action))),
+    )
     .collect()
 }
 
@@ -788,11 +803,28 @@ mod tests {
             let step = shortcuts.event(shift(code), HotKeyState::Pressed, start);
             assert_eq!(step.unwrap().action, action);
         }
+        // Ctrl pushes it out.
+        let ctrl = |code| HotKey::new(Some(Modifiers::CONTROL), code).id();
+        let extensions = [
+            (Code::KeyH, Action::ExtendLeft),
+            (Code::KeyJ, Action::ExtendBottom),
+            (Code::KeyK, Action::ExtendTop),
+            (Code::KeyL, Action::ExtendRight),
+            (Code::ArrowUp, Action::ExtendTop),
+        ];
+        for (code, action) in extensions {
+            let step = shortcuts.event(ctrl(code), HotKeyState::Pressed, start);
+            assert_eq!(step.unwrap().action, action);
+        }
         // I switches to sizing the window alone, and back.
         shortcuts.event(id(Code::KeyI), HotKeyState::Pressed, start);
         assert!(shortcuts.resizing_individually());
         for (code, action) in trims {
             let step = shortcuts.event(shift(code), HotKeyState::Pressed, start);
+            assert_eq!(step.unwrap().action, action);
+        }
+        for (code, action) in extensions {
+            let step = shortcuts.event(ctrl(code), HotKeyState::Pressed, start);
             assert_eq!(step.unwrap().action, action);
         }
         for (code, action) in [

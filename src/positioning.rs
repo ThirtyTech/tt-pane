@@ -152,6 +152,14 @@ impl Cycle {
                     | (Action::SizeShorter, Action::SizeTaller)
                     | (Action::SizeWider, Action::SizeNarrower)
                     | (Action::SizeNarrower, Action::SizeWider)
+                    | (Action::TrimTop, Action::ExtendTop)
+                    | (Action::ExtendTop, Action::TrimTop)
+                    | (Action::TrimBottom, Action::ExtendBottom)
+                    | (Action::ExtendBottom, Action::TrimBottom)
+                    | (Action::TrimLeft, Action::ExtendLeft)
+                    | (Action::ExtendLeft, Action::TrimLeft)
+                    | (Action::TrimRight, Action::ExtendRight)
+                    | (Action::ExtendRight, Action::TrimRight)
             )
         };
         let mut undo = previous.map_or_else(Vec::new, |p| p.undo.clone());
@@ -790,6 +798,18 @@ mod tests {
         assert_eq!(run(clamped, &[taller, shorter]), clamped);
         assert_eq!(run(clamped, &[taller, taller, shorter]), clamped);
         assert_eq!(run(clamped, &[shorter, shorter, taller, taller]), clamped);
+        // Shift and Ctrl on the same edge undo each other, even when the work
+        // area's edge stopped the push after 20 px.
+        let near_top = rect(-1800, AREA.y + 20, 800, 500);
+        for (trim, extend) in [
+            (Action::TrimTop, Action::ExtendTop),
+            (Action::TrimBottom, Action::ExtendBottom),
+            (Action::TrimLeft, Action::ExtendLeft),
+            (Action::TrimRight, Action::ExtendRight),
+        ] {
+            assert_eq!(run(near_top, &[extend, trim]), near_top, "{extend:?}");
+            assert_eq!(run(near_top, &[trim, trim, extend, extend]), near_top);
+        }
         // The old step landed elsewhere for the first start.
         let start = starts[0];
         let grown = taller.sized_alone(AREA, start);

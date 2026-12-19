@@ -145,6 +145,11 @@ pub enum Action {
     TrimBottom,
     TrimLeft,
     TrimRight,
+    /// Push one edge of the window out, keeping the opposite edge fixed.
+    ExtendTop,
+    ExtendBottom,
+    ExtendLeft,
+    ExtendRight,
     /// Move the window into the dock panel, or take a docked one back out.
     Dock,
     /// A shortcut-only mode: digits, arrows or H/J/K/L bring docked windows out.
@@ -166,7 +171,7 @@ impl Action {
         Self::Maximize,
     ];
 
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 45] = [
         Self::Left,
         Self::Right,
         Self::Top,
@@ -206,6 +211,10 @@ impl Action {
         Self::TrimBottom,
         Self::TrimLeft,
         Self::TrimRight,
+        Self::ExtendTop,
+        Self::ExtendBottom,
+        Self::ExtendLeft,
+        Self::ExtendRight,
         Self::Dock,
         Self::DockPick,
     ];
@@ -256,6 +265,10 @@ impl Action {
                 | Self::TrimBottom
                 | Self::TrimLeft
                 | Self::TrimRight
+                | Self::ExtendTop
+                | Self::ExtendBottom
+                | Self::ExtendLeft
+                | Self::ExtendRight
         )
     }
 
@@ -308,6 +321,32 @@ impl Action {
                     self == Self::TrimLeft,
                 );
                 return trimmed;
+            }
+            _ => {}
+        }
+        // An extension pushes the named edge out, up to the work area's edge,
+        // and never pulls in an edge that already sits past it.
+        let (left, top) = (current.x, current.y);
+        let (right, bottom) = (left + current.width, top + current.height);
+        let mut extended = current;
+        match self {
+            Self::ExtendTop => {
+                extended.y = (top - dy).max(area.y).min(top);
+                extended.height = bottom - extended.y;
+                return extended;
+            }
+            Self::ExtendBottom => {
+                extended.height = (bottom + dy).min(area.y + area.height).max(bottom) - top;
+                return extended;
+            }
+            Self::ExtendLeft => {
+                extended.x = (left - dx).max(area.x).min(left);
+                extended.width = right - extended.x;
+                return extended;
+            }
+            Self::ExtendRight => {
+                extended.width = (right + dx).min(area.x + area.width).max(right) - left;
+                return extended;
             }
             _ => {}
         }
@@ -368,6 +407,10 @@ impl Action {
             | Self::TrimBottom
             | Self::TrimLeft
             | Self::TrimRight
+            | Self::ExtendTop
+            | Self::ExtendBottom
+            | Self::ExtendLeft
+            | Self::ExtendRight
             | Self::Dock
             | Self::DockPick => None,
         }
@@ -413,6 +456,10 @@ impl Action {
             Self::TrimBottom => "trim-bottom",
             Self::TrimLeft => "trim-left",
             Self::TrimRight => "trim-right",
+            Self::ExtendTop => "extend-top",
+            Self::ExtendBottom => "extend-bottom",
+            Self::ExtendLeft => "extend-left",
+            Self::ExtendRight => "extend-right",
             Self::Dock => "dock",
             Self::DockPick => "dock-pick",
 
@@ -460,6 +507,10 @@ impl Action {
             Self::TrimBottom => "Pull bottom edge up",
             Self::TrimLeft => "Pull left edge right",
             Self::TrimRight => "Pull right edge left",
+            Self::ExtendTop => "Push top edge up",
+            Self::ExtendBottom => "Push bottom edge down",
+            Self::ExtendLeft => "Push left edge left",
+            Self::ExtendRight => "Push right edge right",
             Self::Dock => "Dock / undock window",
             Self::DockPick => "Pick a docked window",
 
@@ -500,6 +551,10 @@ impl Action {
             | Self::TrimBottom
             | Self::TrimLeft
             | Self::TrimRight
+            | Self::ExtendTop
+            | Self::ExtendBottom
+            | Self::ExtendLeft
+            | Self::ExtendRight
             | Self::Dock
             | Self::DockPick => return current,
             Self::ShrinkWidth | Self::ExpandWidth => {
@@ -1627,6 +1682,59 @@ mod tests {
         assert_eq!(Action::TrimTop.sized_alone(area, floor), floor);
         assert_eq!(Action::TrimBottom.sized_alone(area, floor), floor);
         assert!(Action::TrimTop.sizes_alone());
+    }
+
+    #[test]
+    fn extensions_push_out_one_edge_and_stop_at_the_work_area() {
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 2000,
+            height: 1200,
+        };
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let current = rect(100, 100, 800, 600);
+        assert_eq!(
+            Action::ExtendBottom.sized_alone(area, current),
+            rect(100, 100, 800, 660)
+        );
+        assert_eq!(
+            Action::ExtendTop.sized_alone(area, current),
+            rect(100, 40, 800, 660)
+        );
+        assert_eq!(
+            Action::ExtendLeft.sized_alone(area, current),
+            rect(0, 100, 900, 600)
+        );
+        assert_eq!(
+            Action::ExtendRight.sized_alone(area, current),
+            rect(100, 100, 900, 600)
+        );
+        // Each one undoes the trim on the same edge away from the work area's edge.
+        for (trim, extend) in [
+            (Action::TrimTop, Action::ExtendTop),
+            (Action::TrimBottom, Action::ExtendBottom),
+            (Action::TrimLeft, Action::ExtendLeft),
+            (Action::TrimRight, Action::ExtendRight),
+        ] {
+            let trimmed = trim.sized_alone(area, current);
+            assert_eq!(extend.sized_alone(area, trimmed), current, "{extend:?}");
+        }
+        // The work area's edge stops it, and an edge already past it stays put.
+        assert_eq!(
+            Action::ExtendTop.sized_alone(area, rect(100, 20, 800, 600)),
+            rect(100, 0, 800, 620)
+        );
+        let full = rect(0, 0, 2000, 1200);
+        assert_eq!(Action::ExtendRight.sized_alone(area, full), full);
+        let outside = rect(-10, 100, 800, 600);
+        assert_eq!(Action::ExtendLeft.sized_alone(area, outside), outside);
+        assert!(Action::ExtendTop.sizes_alone());
     }
 
     #[test]
