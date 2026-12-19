@@ -267,7 +267,7 @@ pub fn resize_pair(handle: Option<u64>, up: bool) -> Result<()> {
         if candidates.is_empty() {
             match closest {
                 Some((_, neighbor, rejection)) => anyhow::bail!(
-                    "Can't resize up or down: the window {} {rejection}",
+                    "Can't resize up or down: the window {} doesn't pair because {rejection}",
                     if neighbor.y < current.y {
                         "above"
                     } else {
