@@ -177,7 +177,8 @@ pub fn apply(
 }
 
 /// Discover live, visible neighbors rather than relying on saved placements.
-pub fn resize_pair(handle: Option<u64>, up: bool) -> Result<()> {
+/// Returns false, moving nothing, when no window above or below pairs.
+pub fn resize_pair(handle: Option<u64>, up: bool) -> Result<bool> {
     use windows::Win32::Foundation::LPARAM;
     use windows::core::BOOL;
     unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> BOOL {
@@ -210,8 +211,6 @@ pub fn resize_pair(handle: Option<u64>, up: bool) -> Result<()> {
         let mut windows = Vec::<HWND>::new();
         EnumWindows(Some(collect), LPARAM(&mut windows as *mut _ as isize))?;
         let mut candidates = Vec::new();
-        // The nearest window above or below that didn't pair, to explain a refusal.
-        let mut closest: Option<(i64, Rect, crate::geometry::PairRejection)> = None;
         for window in windows {
             if window == selected
                 || window == GetDesktopWindow()
@@ -240,22 +239,8 @@ pub fn resize_pair(handle: Option<u64>, up: bool) -> Result<()> {
                 continue;
             };
             let neighbor = from_rect(bounds);
-            match crate::geometry::vertical_pair_fit(current, neighbor) {
-                Ok(()) => {
-                    if let Some(targets) =
-                        crate::geometry::resize_vertical_pair(current, neighbor, up)
-                    {
-                        candidates.push((window, neighbor, targets));
-                    }
-                }
-                Err(rejection) => {
-                    if let Some(distance) =
-                        crate::geometry::vertical_pair_distance(current, neighbor)
-                        && closest.is_none_or(|(best, _, _)| distance < best)
-                    {
-                        closest = Some((distance, neighbor, rejection));
-                    }
-                }
+            if let Some(targets) = crate::geometry::resize_vertical_pair(current, neighbor, up) {
+                candidates.push((window, neighbor, targets));
             }
         }
         // In a stack, prefer the neighbor in the arrow's direction. At an outer
@@ -265,26 +250,15 @@ pub fn resize_pair(handle: Option<u64>, up: bool) -> Result<()> {
             .any(|(_, rect, _)| (rect.y < current.y) == up);
         candidates.retain(|(_, rect, _)| !preferred || (rect.y < current.y) == up);
         if candidates.is_empty() {
-            match closest {
-                Some((_, neighbor, rejection)) => anyhow::bail!(
-                    "Can't resize up or down: the window {} doesn't pair because {rejection}",
-                    if neighbor.y < current.y {
-                        "above"
-                    } else {
-                        "below"
-                    }
-                ),
-                None => anyhow::bail!(
-                    "Can't resize up or down: no window above or below this one on this monitor to share the boundary with"
-                ),
-            }
+            return Ok(false);
         }
         ensure!(
             candidates.len() == 1,
             "Multiple overlapping neighbors; shared boundary is ambiguous"
         );
         let (neighbor, before, (target, neighbor_target)) = candidates[0];
-        apply_pair(selected, current, target, neighbor, before, neighbor_target)
+        apply_pair(selected, current, target, neighbor, before, neighbor_target)?;
+        Ok(true)
     }
 }
 

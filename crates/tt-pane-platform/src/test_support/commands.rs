@@ -313,7 +313,21 @@ pub fn binary_positions_disposable_window_on_every_monitor(
             )
             .unwrap();
         }
-        assert_eq!(apply_command(Action::ResizeUp, window.0, false), bottom);
+        // With the neighbor hidden nothing pairs, so Up makes the window alone
+        // shorter, keeping its left and right edges.
+        let alone = apply_command(Action::ResizeUp, window.0, true);
+        assert_eq!((alone.x, alone.width), (bottom.x, bottom.width));
+        assert!(alone.height < bottom.height, "{alone:?} from {bottom:?}");
+        SetWindowPos(
+            window.0,
+            None,
+            bottom.x,
+            bottom.y,
+            bottom.width,
+            bottom.height,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        )
+        .unwrap();
         SetWindowLongPtrW(destination.0, GWL_EXSTYLE, WS_EX_NOACTIVATE.0 as isize);
         let foreground = GetForegroundWindow();
         let _ = ShowWindow(destination.0, SW_SHOWNOACTIVATE);
@@ -345,7 +359,10 @@ pub fn binary_positions_disposable_window_on_every_monitor(
         assert_eq!(pair, (bottom, top));
         assert_eq!(GetForegroundWindow(), foreground);
         let _ = ShowWindow(destination.0, SW_HIDE);
-        assert_eq!(apply_command(Action::ResizeDown, window.0, false), pair.0);
+        // Hidden again, the neighbor no longer pairs: Down makes the window taller.
+        let alone = apply_command(Action::ResizeDown, window.0, true);
+        assert_eq!((alone.x, alone.width), (pair.0.x, pair.0.width));
+        assert!(alone.height > pair.0.height, "{alone:?} from {:?}", pair.0);
         eprintln!(
             "Verified {} actions, {} growth steps plus reset, on {} monitors and shrink/expand/two-window gap sequences through separate CLI invocations",
             Action::POSITIONS.len(),

@@ -192,14 +192,16 @@ pub fn window_identity(_handle: u64) -> Option<String> {
     None
 }
 
-/// Move the shared boundary of a window and its vertical neighbor.
-pub fn resize_pair(handle: Option<u64>, up: bool) -> Result<()> {
+/// Move the shared boundary of a window and its vertical neighbor. Returns false,
+/// moving nothing, when no neighbor pairs (always, outside Windows), so the
+/// caller can resize the window alone instead.
+pub fn resize_pair(handle: Option<u64>, up: bool) -> Result<bool> {
     #[cfg(target_os = "windows")]
     return windows::resize_pair(handle, up);
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (handle, up);
-        anyhow::bail!("Paired vertical resizing currently supports Windows only")
+        Ok(false)
     }
 }
 

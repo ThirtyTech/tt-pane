@@ -461,8 +461,20 @@ fn apply_inner(
         return result;
     }
     let state_path = sidecar(&path, ".cycle.json");
+    // With no window above or below to share a boundary with, Up/Down resize
+    // the window alone: Up makes it shorter, Down taller.
+    let action = if action.adjusts_pair()
+        && !platform::resize_pair(window, action == Action::ResizeUp)?
+    {
+        if action == Action::ResizeUp {
+            Action::SizeShorter
+        } else {
+            Action::SizeTaller
+        }
+    } else {
+        action
+    };
     if action.adjusts_pair() {
-        platform::resize_pair(window, action == Action::ResizeUp)?;
         #[cfg(any(windows, target_os = "linux"))]
         {
             group.prune();
