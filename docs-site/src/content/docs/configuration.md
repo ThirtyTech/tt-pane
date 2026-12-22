@@ -124,14 +124,14 @@ In a centered group (Windows and GNOME on Wayland), focusing an offset member gl
 
 Tiling, swaps and shared-boundary resizes still move windows instantly.
 
-## Dock (experimental) — Windows and GNOME
+## Dock (experimental) — Windows, macOS and GNOME
 
 **Settings → Dock → Show the dock** adds a panel along one edge of the primary monitor. Windows you dock appear in it as live previews; click one to bring that window into the middle of the screen. It goes back to the dock as soon as you focus another window. The dock is off by default, including for existing configurations.
 
 - **Edge** puts the panel on the top, bottom, left or right of the screen (`edge`, default `"bottom"`).
 - **Fill from** chooses the end of the edge the panel grows from: **Left** or **Right** on the top and bottom, **Top** or **Bottom** on the sides (`fill`, `"start"` for left or top, `"end"` for right or bottom; default `"start"`).
 - **Size** is the panel's thickness: its share of the screen height for the top and bottom, or of its width for the sides (`size_percent`, 5–40, default 10).
-- **Keep previews current** leaves a corner of each docked window on screen under the panel so Chrome and other Chromium-based apps keep drawing it (`live_previews`, default `true`). Turn it off to save power, for example on a laptop running on battery: docked windows are then parked completely off screen, where those apps stop drawing, and their previews freeze until you bring the window out. Saving the change moves docked windows right away.
+- **Keep previews current** leaves a corner of each docked window on screen under the panel so Chrome and other Chromium-based apps keep drawing it (`live_previews`, default `true`). Turn it off to save power, for example on a laptop running on battery: docked windows are then parked completely off screen, where those apps stop drawing, and their previews freeze until you bring the window out ([macOS](#on-macos) and [GNOME](#on-gnome) differ). Saving the change moves docked windows right away.
 - **Always on top** keeps the panel above floating windows (`always_on_top`, default `true`). Turn it off to let floating windows cover it: the panel then sits beneath every other window, and comes up only while you drag a window onto it or pick mode numbers its previews. Either way, maximized and full-screen windows cover the panel (see below), and snapped windows keep clear of it.
 
 The panel is only as long as its docked windows need. With the top edge filling from the left, the first window docks in the top-left corner and each new one adds a slot to its right. Once the edge is full, the slots shrink so every window fits. With nothing docked the panel disappears and gives its space back. While you drag a window, an empty slot appears at the end of the panel (at the fill corner when nothing is docked) for you to drop it on.
@@ -154,7 +154,20 @@ The panel never covers a maximized or full-screen window. While a window is maxi
 
 Turning the dock off and saving, or quitting tt-pane, puts every docked window back where it was before it was docked. Quitting (the tray's **Quit**, or Ctrl+C in the terminal you started it from) also remembers them, and the next start docks them again in the same order, so restarting tt-pane leaves the dock as it was. A window that has closed since, or that you moved after quitting, stays out. Membership is saved in `<config-path>.dock.json`, so if tt-pane stops without quitting, the next start shows the same docked windows again, or puts them back if the dock has been turned off. Snapped windows beside the panel shrink to stay clear of it again once it is back.
 
-The dock works on Windows and on GNOME, in X11 and Wayland sessions. It needs live window thumbnails, which other Linux desktops and macOS don't offer tt-pane yet.
+The dock works on Windows, on macOS 12.3 or later, and on GNOME, in X11 and Wayland sessions. It needs live window thumbnails, which other Linux desktops don't offer tt-pane.
+
+### On macOS
+
+Everything above works the same way on macOS, with these differences:
+
+- **Screen Recording.** The previews are pictures of your windows, so macOS asks to let tt-pane record the screen the first time it runs with the dock on. Turn on tt-pane in **System Settings → Privacy & Security → Screen & System Audio Recording**, then quit and reopen it. Until then the previews show application icons, and everything else works. While windows are docked, macOS shows its screen recording indicator. tt-pane only draws the pictures in the panel; it doesn't save or send them.
+- **Docked windows leave a thin sliver.** macOS lets no window leave the screen completely, so each docked window keeps a strip 1 to 8 pixels wide at the left or right edge of a screen, near the bottom corner, whichever edge the panel is on. It keeps Chrome drawing too. tt-pane picks a corner where the window doesn't show on another monitor, if there is one.
+- **Preview size.** A docked window takes 1920×1080, or the largest 16:9 size that fits between the menu bar and the Dock. It changes size out of sight, so nothing flashes.
+- **Keep previews current** updates the previews as the windows change, up to 30 times a second. With it off, they update every 10 seconds, which saves power. The windows park in the same place either way. The preview of the window that's out of the dock updates about once a second.
+- **Reserving space.** macOS lets no application reserve screen space. Once the docked windows fill the edge, tt-pane's own snaps, Center and automatic tiling keep clear of the panel's strip, from the command line too. A window that another application or the green button zooms over a full panel is shrunk to fit beside it.
+- **Taking a window out.** **Cmd + Tab**, the Dock and clicking a preview all bring a docked window into the arena.
+- **Shortcuts** are **Control + Option + D** and **Control + Option + P**.
+- **If tt-pane is killed or crashes**, docked windows stay parked at the screen's edge. Start tt-pane again to get the dock back, then quit it normally to put them back.
 
 ### On GNOME
 
