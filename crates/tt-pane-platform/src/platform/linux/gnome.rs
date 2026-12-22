@@ -282,6 +282,10 @@ pub fn focus_snapshot(expected: &WindowSnapshot) -> Result<()> {
     activate(&connection, expected.handle)
 }
 
+pub fn lower_windows(handles: &[u64]) -> Result<()> {
+    call(&connection()?, "LowerWindows", &(handles,))
+}
+
 /// Confirm activation before callers sample focus or arrange a group.
 fn activate(connection: &Connection, handle: u64) -> Result<()> {
     call::<_, ()>(connection, "Activate", &(handle,))?;

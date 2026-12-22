@@ -150,8 +150,8 @@ pub use linux::{
 /// Centered groups on Linux: implemented for GNOME on Wayland, inert elsewhere.
 #[cfg(target_os = "linux")]
 pub use linux::{
-    WindowSnapshot, focus_snapshot, foreground_handle, move_snapshot, move_tiling_window,
-    tiling_desktop, window_snapshot,
+    WindowSnapshot, focus_snapshot, foreground_handle, lower_windows, move_snapshot,
+    move_tiling_window, tiling_desktop, window_snapshot,
 };
 #[cfg(target_os = "macos")]
 pub use macos::{
@@ -171,8 +171,8 @@ pub use windows::{
 #[cfg(windows)]
 pub use windows::{
     WindowSnapshot, choose_glow_color, focus_snapshot, foreground_handle, hold_focus_glow,
-    move_snapshot, release_focus_glow, show_focus_glow, wait_for_focus_glow, window_identity,
-    window_snapshot,
+    lower_windows, move_snapshot, release_focus_glow, show_focus_glow, wait_for_focus_glow,
+    window_identity, window_snapshot,
 };
 #[cfg(windows)]
 pub use windows::{attach_parent_console, ctrl_c_requested, quit_on_ctrl_c};
@@ -190,6 +190,12 @@ pub fn dock_supported() -> bool {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn window_identity(_handle: u64) -> Option<String> {
     None
+}
+
+/// macOS has no centered groups, so there is nothing to send to the background.
+#[cfg(target_os = "macos")]
+pub fn lower_windows(_handles: &[u64]) -> Result<()> {
+    Ok(())
 }
 
 /// One shared-boundary move, with both windows' bounds before it and as read

@@ -3,7 +3,7 @@
 #![cfg_attr(target_os = "macos", allow(dead_code))]
 use crate::{
     config::CenterLayout,
-    geometry::{Action, Rect},
+    geometry::{Action, Rect, SnapGaps},
     platform,
 };
 use anyhow::{Context, Result};
@@ -284,6 +284,52 @@ impl Group {
         Ok(())
     }
 
+    /// Whether focusing this window leaves the group for the background: it is
+    /// snapped to a side or corner and is not itself a member.
+    fn is_background(&self, window: &platform::WindowSnapshot, gaps: SnapGaps) -> bool {
+        !self.members.iter().any(|m| m.handle == window.handle)
+            && platform::is_edge_snapped(window.bounds, window.area, gaps)
+    }
+
+    /// Members on this window's monitor, in the order of `stacked`.
+    fn members_beside(&self, window: &platform::WindowSnapshot, stacked: &[u64]) -> Vec<u64> {
+        stacked
+            .iter()
+            .copied()
+            .filter(|handle| {
+                self.members
+                    .iter()
+                    .any(|m| m.handle == *handle && m.area == window.area)
+            })
+            .collect()
+    }
+
+    /// Send the members on a newly focused edge-snapped window's monitor behind
+    /// all other windows. They keep their bounds, order and membership.
+    pub fn lower_for_focus(&self, focus: &mut EdgeFocus, gaps: SnapGaps) -> Result<()> {
+        let window = platform::foreground_handle()
+            .and_then(|handle| platform::window_snapshot(handle).ok().flatten())
+            .filter(|window| self.is_background(window, gaps));
+        if !focus.changed(window.as_ref().map(|w| w.handle)) {
+            return Ok(());
+        }
+        let Some(window) = window else {
+            return Ok(());
+        };
+        if !self.members.iter().any(|m| m.area == window.area) {
+            return Ok(());
+        }
+        let stacked = platform::focus_eligible_handles(
+            window.handle,
+            platform::FocusVisibility::IncludeHidden,
+        )?;
+        let members = self.members_beside(&window, &stacked);
+        if members.is_empty() {
+            return Ok(());
+        }
+        platform::lower_windows(&members)
+    }
+
     pub fn arrange(&mut self, handle: u64, layout: CenterLayout) -> Result<()> {
         self.arrange_with(handle, layout, &Member::probe)
     }
@@ -417,12 +463,28 @@ fn target(peers: &[Member], index: usize, selected_index: usize) -> Rect {
     }
 }
 
+/// The edge-snapped window last seen in focus, so centered windows are lowered
+/// once per focus change and one raised again afterwards is left alone.
+#[derive(Debug, Default)]
+pub struct EdgeFocus(Option<u64>);
+
+impl EdgeFocus {
+    /// Record the focused edge-snapped window, if any. True when it is a new one.
+    fn changed(&mut self, window: Option<u64>) -> bool {
+        let changed = window.is_some() && window != self.0;
+        self.0 = window;
+        changed
+    }
+}
+
 /// Observe mouse/Alt+Tab focus as well as keybindings. Avoid blocking the UI on a
 /// concurrent CLI command. The caller throttles this to ten observations/second.
+/// With `lowering`, focusing an edge-snapped window lowers the centered ones.
 pub fn observe(
     path: &Path,
     layout: CenterLayout,
     animation: Option<std::time::Duration>,
+    lowering: Option<(&mut EdgeFocus, SnapGaps)>,
 ) -> Result<()> {
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     if !crate::positioning::sidecar(&path, ".centered.json").exists() {
@@ -443,7 +505,8 @@ pub fn observe(
     if group != before {
         group.save(&path)?;
     }
-    result
+    let lowered = lowering.map_or(Ok(()), |(focus, gaps)| group.lower_for_focus(focus, gaps));
+    result.and(lowered)
 }
 
 #[cfg(test)]
@@ -564,7 +627,7 @@ mod tests {
                 for (action, expected) in [(Action::FocusLeft, left), (Action::FocusRight, right)] {
                     platform::focus_snapshot(&platform::window_snapshot(source).unwrap().unwrap())
                         .unwrap();
-                    observe(&path, CenterLayout::Offset, None).unwrap();
+                    observe(&path, CenterLayout::Offset, None, None).unwrap();
                     config.focus.minimum_visible_percent = 99;
                     crate::positioning::apply_gesture(&config, &path, action, Some(source), true)
                         .unwrap();
@@ -667,7 +730,7 @@ mod tests {
             // A regular native focus change is picked up by the tray observer.
             platform::focus_snapshot(&platform::window_snapshot(handles[0]).unwrap().unwrap())
                 .unwrap();
-            observe(&path, CenterLayout::Offset, None).unwrap();
+            observe(&path, CenterLayout::Offset, None, None).unwrap();
             group = Group::load(&path).unwrap();
             assert_eq!(
                 platform::window_snapshot(handles[0])
@@ -877,7 +940,7 @@ mod tests {
             config.center_layout = CenterLayout::Stack;
             platform::focus_snapshot(&platform::window_snapshot(handles[0]).unwrap().unwrap())
                 .unwrap();
-            observe(&path, config.center_layout, None).unwrap();
+            observe(&path, config.center_layout, None, None).unwrap();
             for turn in 0..6 {
                 let selected = turn % handles.len();
                 let group = Group::load(&path).unwrap();
@@ -899,7 +962,7 @@ mod tests {
                     Some(handles[(selected + 1) % handles.len()])
                 );
             }
-            observe(&path, CenterLayout::Offset, None).unwrap();
+            observe(&path, CenterLayout::Offset, None, None).unwrap();
             let group = Group::load(&path).unwrap();
             assert_eq!(group.members.len(), handles.len());
             assert!(
@@ -1018,6 +1081,160 @@ mod tests {
             assert_eq!(target(&group.members, 0, 0), saved);
             assert_eq!(group.neighbor(1, Action::FocusLeft), Some(count));
         }
+    }
+
+    #[test]
+    fn only_edge_snapped_windows_outside_the_group_send_members_back() {
+        let gaps = SnapGaps {
+            inner: 5,
+            outer: 20,
+        };
+        let area = member(1).area;
+        let window = |handle, x, y| platform::WindowSnapshot {
+            handle,
+            id: format!("win32:20:{handle}"),
+            area,
+            bounds: Rect {
+                x,
+                y,
+                width: 600,
+                height: 400,
+            },
+        };
+        let group = Group {
+            members: vec![member(1), member(2)],
+            ..Default::default()
+        };
+        // Flush with the left side, and in the corner behind the outer gap.
+        assert!(group.is_background(&window(9, -1600, 300), gaps));
+        assert!(group.is_background(&window(9, -1580, 40), gaps));
+        // Floating free of every side.
+        assert!(!group.is_background(&window(9, -1300, 300), gaps));
+        // A member grown out to the edge is still a centered window.
+        assert!(!group.is_background(&window(1, -1600, 20), gaps));
+    }
+
+    #[test]
+    fn lowering_keeps_the_stacking_order_and_other_monitors() {
+        let mut other = member(3);
+        other.area.x += 1600;
+        let group = Group {
+            members: vec![member(1), member(2), other, member(4)],
+            ..Default::default()
+        };
+        let window = platform::WindowSnapshot {
+            handle: 9,
+            id: "win32:20:9".into(),
+            area: member(1).area,
+            bounds: member(1).area,
+        };
+        // Member 4 is away (minimized or on another desktop), 8 is unrelated.
+        assert_eq!(group.members_beside(&window, &[8, 2, 3, 1]), vec![2, 1]);
+    }
+
+    #[test]
+    fn lowering_runs_once_per_focus_change() {
+        let mut focus = EdgeFocus::default();
+        assert!(!focus.changed(None));
+        assert!(focus.changed(Some(1)));
+        assert!(!focus.changed(Some(1)));
+        assert!(focus.changed(Some(2)));
+        // Leaving for a centered window and coming back counts again.
+        assert!(!focus.changed(None));
+        assert!(focus.changed(Some(2)));
+    }
+
+    #[test]
+    fn a_busy_lock_leaves_the_focus_change_for_the_next_observation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            crate::positioning::sidecar(&path, ".centered.json"),
+            serde_json::to_vec(&Group::default()).unwrap(),
+        )
+        .unwrap();
+        let lock = File::create(crate::positioning::sidecar(&path, ".cycle.lock")).unwrap();
+        lock.lock().unwrap();
+        let mut focus = EdgeFocus(Some(u64::MAX));
+        observe(
+            &path,
+            CenterLayout::Offset,
+            None,
+            Some((&mut focus, SnapGaps::default())),
+        )
+        .unwrap();
+        assert_eq!(focus.0, Some(u64::MAX));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "requires an interactive Windows desktop and briefly focuses disposable windows"]
+    fn native_edge_focus_sends_centered_windows_behind_when_enabled() {
+        platform::test_support::with_focus_windows::<4>(|handles| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            let mut config = crate::config::Config::default();
+            config.focus.glow_enabled = false;
+            config.animation.enabled = false;
+            let [left, right, first, second] = handles;
+            for (handle, action) in [
+                (left, Action::Left),
+                (right, Action::Right),
+                (first, Action::Center),
+                (second, Action::Center),
+            ] {
+                crate::positioning::apply(&config, &path, action, Some(handle)).unwrap();
+            }
+            let focus = |handle| {
+                platform::focus_snapshot(&platform::window_snapshot(handle).unwrap().unwrap())
+                    .unwrap();
+            };
+            // The other three windows, topmost first.
+            let below = |selected| {
+                let mut order = platform::focus_eligible_handles(
+                    selected,
+                    platform::FocusVisibility::IncludeHidden,
+                )
+                .unwrap();
+                order.retain(|handle| handles.contains(handle));
+                order
+            };
+            let mut seen = EdgeFocus::default();
+            for handle in [right, first, second] {
+                focus(handle);
+            }
+            // Off: a focused edge window leaves the centered ones above the rest.
+            focus(left);
+            observe(&path, CenterLayout::Offset, None, None).unwrap();
+            assert_eq!(below(left), [second, first, right]);
+            // On: they go behind the other edge window too, in the same order.
+            let bounds = |handle| platform::window_snapshot(handle).unwrap().unwrap().bounds;
+            let before = [bounds(first), bounds(second)];
+            let mut look = || {
+                observe(
+                    &path,
+                    CenterLayout::Offset,
+                    None,
+                    Some((&mut seen, config.gaps)),
+                )
+                .unwrap()
+            };
+            look();
+            assert_eq!(below(left), [right, second, first]);
+            assert_eq!(platform::foreground_handle(), Some(left));
+            assert_eq!([bounds(first), bounds(second)], before);
+            assert_eq!(Group::load(&path).unwrap().members.len(), 2);
+            // Focusing a centered window brings it back to the front.
+            focus(second);
+            look();
+            assert_eq!(below(left)[0], second);
+            // A focus action lowers them by itself, without the tray.
+            config.focus.lower_centered_windows = true;
+            focus(left);
+            crate::positioning::apply(&config, &path, Action::FocusRight, Some(left)).unwrap();
+            assert_eq!(platform::foreground_handle(), Some(right));
+            assert_eq!(below(right), [left, second, first]);
+        });
     }
 
     #[test]
