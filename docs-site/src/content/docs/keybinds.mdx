@@ -79,6 +79,8 @@ The focused member returns to its saved centered size and position, including gr
 
 Moving or resizing a member manually, another placement shortcut, changing monitors/work areas, or closing removes membership. The shrink and expand width shortcuts keep a member in its group: it stays centered at its new width, and that width becomes its saved centered size. On Windows, a member that is minimized, maximized, hidden or on another virtual desktop keeps its place and rejoins once it is back where tt-pane left it (on GNOME these still remove it). Each removal is logged with its reason in `config.toml.centered.log` beside the configuration. Center explicitly rejoins the window. Repeated Center presses still grow the focused window and update its saved centered size. Groups are independent per monitor.
 
+By default, centered windows stay in front when you switch to an edge-snapped window. Turn on **Settings → Focus → Centered windows → Send to background** to put them behind instead; see [configuration](/tt-pane/configuration/#send-centered-windows-to-the-background).
+
 CLI Center/focus actions share the same saved groups. Mouse and Alt+Tab observation requires the running tray app. Hold-to-exit is Windows-only; use J/K to leave a group on GNOME.
 
 ## Change a shortcut
