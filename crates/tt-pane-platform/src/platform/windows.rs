@@ -136,6 +136,32 @@ pub fn focus_snapshot(expected: &WindowSnapshot) -> Result<()> {
     activate_window(window)
 }
 
+/// Send windows behind all others without moving or activating them. Pass them
+/// topmost first: each goes to the very bottom, so they keep their order.
+/// Windows kept always on top stay there, and one that refuses (an elevated
+/// window) does not stop the rest.
+pub fn lower_windows(handles: &[u64]) -> Result<()> {
+    for &handle in handles {
+        let window = HWND(usize::try_from(handle)? as *mut _);
+        // SAFETY: Win32 validates the opaque handle; neither call takes pointers.
+        unsafe {
+            if GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 {
+                continue;
+            }
+            let _ = SetWindowPos(
+                window,
+                Some(HWND_BOTTOM),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Cross-input-queue activation can still be pending after SetForegroundWindow
 /// succeeds. Confirm it before callers sample foreground or arrange a group.
 fn activate_window(window: HWND) -> Result<()> {

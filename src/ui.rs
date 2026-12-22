@@ -143,6 +143,8 @@ struct Settings {
     window: Option<WindowHandle<Settings>>,
     _tray: crate::tray::Tray,
     update: UpdateState,
+    #[cfg(any(windows, target_os = "linux"))]
+    edge_focus: crate::centered::EdgeFocus,
     #[cfg(windows)]
     dock_drag: crate::dock::DragTracker,
     #[cfg(target_os = "linux")]
@@ -1411,6 +1413,16 @@ impl Settings {
                 ),
             )),
         ]));
+        if platform::centered_groups_supported() {
+            page.push(section("Centered windows", [setting(
+                "Send to background",
+                "Switching to a window snapped to a side or corner puts your centered windows behind the others. Focus one to bring it back.",
+                switch("lower-centered", focus.lower_centered_windows).on_click(cx.listener(|this, _, _, cx| {
+                    this.draft.focus.lower_centered_windows = !this.draft.focus.lower_centered_windows;
+                    this.message("Window focus updated. Save to activate.", false, cx);
+                })),
+            )]));
+        }
         page.push(page_note("Hold H/L for 400 ms to enter covered middle windows from an edge, or to return from a middle window to the background.", MUTED));
         page
     }
@@ -2213,6 +2225,8 @@ pub fn run(mut config: Config, path: PathBuf, open_settings: bool) -> anyhow::Re
             window: None,
             _tray: tray,
             update: UpdateState::default(),
+            #[cfg(any(windows, target_os = "linux"))]
+            edge_focus: Default::default(),
             #[cfg(windows)]
             dock_drag: crate::dock::DragTracker::default(),
             #[cfg(target_os = "linux")]
@@ -2332,12 +2346,22 @@ pub fn run(mut config: Config, path: PathBuf, open_settings: bool) -> anyhow::Re
                                     this.message(format!("Tiling: {e:#}"), true, cx);
                                 }
                                 #[cfg(any(windows, target_os = "linux"))]
-                                if let Err(e) = crate::centered::observe(
-                                    &this.path,
-                                    this.active.center_layout,
-                                    this.active.animation.duration(),
-                                ) {
-                                    this.message(format!("{e:#}"), true, cx);
+                                {
+                                    let lowering = if this.active.focus.lower_centered_windows {
+                                        Some((&mut this.edge_focus, this.active.gaps))
+                                    } else {
+                                        // Turning it on acts on the window in focus.
+                                        this.edge_focus = Default::default();
+                                        None
+                                    };
+                                    if let Err(e) = crate::centered::observe(
+                                        &this.path,
+                                        this.active.center_layout,
+                                        this.active.animation.duration(),
+                                        lowering,
+                                    ) {
+                                        this.message(format!("{e:#}"), true, cx);
+                                    }
                                 }
                             }
                             while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {

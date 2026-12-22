@@ -499,6 +499,9 @@ fn apply_inner(
                 )?;
                 group.refresh(config.center_layout)?;
             }
+            if config.focus.lower_centered_windows {
+                group.lower_for_focus(&mut Default::default(), config.gaps)?;
+            }
             Ok(())
         });
         if group != group_before {

@@ -213,6 +213,8 @@ pub struct Focus {
     pub include_middle_windows: bool,
     pub visibility_filter_enabled: bool,
     pub minimum_visible_percent: u32,
+    /// Send centered windows behind all others when an edge-snapped one is focused.
+    pub lower_centered_windows: bool,
     pub glow_enabled: bool,
     pub glow_color: String,
 }
@@ -224,6 +226,7 @@ struct FocusInput {
     visibility_filter_enabled: Option<bool>,
     minimum_visible_percent: Option<u32>,
     include_obscured: Option<bool>,
+    lower_centered_windows: Option<bool>,
     glow_enabled: Option<bool>,
     glow_color: Option<String>,
 }
@@ -241,6 +244,7 @@ impl From<FocusInput> for Focus {
                     10
                 }
             }),
+            lower_centered_windows: input.lower_centered_windows.unwrap_or(false),
             glow_enabled: input.glow_enabled.unwrap_or(defaults.glow_enabled),
             glow_color: input.glow_color.unwrap_or(defaults.glow_color),
         }
@@ -253,6 +257,7 @@ impl Default for Focus {
             include_middle_windows: false,
             visibility_filter_enabled: false,
             minimum_visible_percent: 10,
+            lower_centered_windows: false,
             glow_enabled: true,
             glow_color: "#F2F0E8".into(),
         }
@@ -1066,6 +1071,22 @@ mod middle_navigation_tests {
             toml::from_str::<Focus>(&toml::to_string(&enabled).unwrap()).unwrap(),
             enabled
         );
+    }
+
+    #[test]
+    fn lowering_centered_windows_defaults_off_and_survives_a_save() {
+        assert!(!Focus::default().lower_centered_windows);
+        let old: Config =
+            toml::from_str("version = 1\nbindings = []\n[focus]\nglow_enabled = false").unwrap();
+        assert!(!old.focus.lower_centered_windows);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for enabled in [true, false] {
+            let mut config = old.clone();
+            config.focus.lower_centered_windows = enabled;
+            config.save(&path).unwrap();
+            assert_eq!(Config::load(&path).unwrap().focus, config.focus);
+        }
     }
 }
 

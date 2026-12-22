@@ -44,6 +44,7 @@ percent = 25
 include_middle_windows = false
 visibility_filter_enabled = false
 minimum_visible_percent = 10
+lower_centered_windows = false # true sends them behind when you focus an edge-snapped window
 glow_enabled = true
 glow_color = "#F2F0E8"
 
@@ -101,6 +102,17 @@ Only restored, resizable application windows are enrolled. Dialogs, owned window
 While a tiled window has focus, H/J/K/L navigates tiles on its monitor, including deep nested tiles; past the last tile in that direction it falls back to regular focus navigation, which reaches other monitors. Width shortcuts (`-`/`=`) shrink/grow the immediate split by five percentage points instead of changing only the width. Up/Down moves the nearest horizontal split boundary by five percentage points. Resize mode (Win+Shift+E) moves dividers with H/J/K/L until Esc or Enter; Shift+H/J/K/L pulls in the focused window's edge on that side instead (Shift+J moves the bottom edge up), leaving a gap, and Ctrl+H/J/K/L pushes it out (Ctrl+J moves the bottom edge down). New [tiling actions](/tt-pane/keybinds/#experimental-tiling-actions) default to Win+Shift shortcuts on Windows (split grow/shrink start unbound) and are unbound on macOS and Linux, where Super+Shift belongs to the shell or to apps; assign them in Settings or invoke them through the CLI/Herdr.
 
 `tt-pane apply toggle-tiling` switches the shared runtime state and reconciles immediately when enabling. This override is stored in `<config>.tiling.json` alongside the tree, floating choices, and observed bounds. It persists across CLI/tray processes and restarts until Settings is saved or the `[tiling]` configuration changes. The Settings toggle shows the saved configuration; saving it overrides the runtime toggle. State updates use the same cycle lock as snapping and centered groups. Missing or corrupt sidecar data resets the layout.
+
+## Send centered windows to the background
+
+**Settings → Focus → Centered windows → Send to background** (`lower_centered_windows` under `[focus]`, default `false`) puts your centered windows behind all others when you switch to a window snapped to a side or corner, whether by click, Alt+Tab, the taskbar or H/J/K/L. Focus a centered window to bring it back to the front.
+
+- It covers windows placed with the Center action, even a single one, on the same monitor as the window you switch to. Windows you dragged to the middle stay where they are.
+- Only the stacking order changes. Centered windows keep their size, position and place in the group, and always-on-top windows stay on top.
+- Switching to a floating or maximized window changes nothing.
+- It acts once each time you switch, so a centered window you raise again afterwards stays up.
+
+It works on Windows and GNOME on Wayland. Keep the tray app running so tt-pane notices clicks and Alt+Tab; focus actions from the CLI work without it.
 
 ## Center window layout
 

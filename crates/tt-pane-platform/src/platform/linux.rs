@@ -103,6 +103,16 @@ pub fn focus_snapshot(expected: &WindowSnapshot) -> Result<()> {
     }
 }
 
+/// Send windows behind all others, given topmost first. Only GNOME on Wayland
+/// has centered groups, so other sessions have nothing to lower.
+pub fn lower_windows(handles: &[u64]) -> Result<()> {
+    if gnome_session() {
+        gnome::lower_windows(handles)
+    } else {
+        Ok(())
+    }
+}
+
 pub fn focus_window(
     handle: Option<u64>,
     action: Action,

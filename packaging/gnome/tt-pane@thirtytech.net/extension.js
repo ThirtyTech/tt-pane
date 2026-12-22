@@ -59,6 +59,9 @@ const INTERFACE = `<node>
     <method name="Activate">
       <arg type="t" direction="in" name="id"/>
     </method>
+    <method name="LowerWindows">
+      <arg type="at" direction="in" name="ids"/>
+    </method>
     <method name="ListTilingWindows">
       <arg type="a(t(iiii)(iiii)ssu)" direction="out" name="windows"/>
       <arg type="at" direction="out" name="identities"/>
@@ -909,6 +912,16 @@ class Service {
         if (!window || !isShowing(window))
             throw new Error('The window closed before it could be focused');
         Main.activateWindow(window);
+    }
+
+    // Send windows behind all others. They come topmost first and each goes to
+    // the very bottom, so they keep their order.
+    LowerWindows(ids) {
+        for (const id of ids) {
+            const window = findWindow(id);
+            if (window && isShowing(window))
+                window.lower();
+        }
     }
 
     // Tileable windows on the active workspace, every application window there

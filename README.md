@@ -155,7 +155,10 @@ When middle-window navigation is enabled, **Settings → Focus → Filter middle
 include_middle_windows = false
 visibility_filter_enabled = false
 minimum_visible_percent = 10
+lower_centered_windows = false
 ```
+
+**Settings → Focus → Centered windows → Send to background** (`lower_centered_windows`, Off by default) puts centered windows behind all others when you focus a window snapped to a side or corner of the same monitor. Focus a centered window to bring it back to the front. It covers windows placed with the Center action, on Windows and GNOME on Wayland; following clicks and Alt+Tab requires the tray app.
 
 Spatial navigation stays put when there is no candidate. Centered-group H/L wraps around. Saved growth and gap state is preserved.
 
