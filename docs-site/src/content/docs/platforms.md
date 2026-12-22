@@ -36,6 +36,8 @@ Building requires Xcode and command-line tools, including Metal tooling.
 
 Automatic tiling on macOS arranges standard, resizable windows on the visible Spaces through Accessibility, so it needs the same permission as positioning. Each Space and monitor has its own layout; windows in native fullscreen, minimized windows and tt-pane itself stay out. `float_apps` matches the application's name as shown in the menu bar, such as `Calculator`. Holding the mouse button pauses tiling, so dragging or resizing a window is never fought. Space detection uses a private macOS interface; if a future macOS removes it, all Spaces share one layout per monitor.
 
+The experimental [dock](/tt-pane/configuration/#on-macos) needs macOS 12.3 or later and a second permission for its live previews: **System Settings → Privacy & Security → Screen & System Audio Recording**. macOS asks for it only once the dock is turned on. Quit and reopen tt-pane after allowing it.
+
 ## Linux
 
 Automatic tiling on X11 works with stacking window managers that implement EWMH, such as Openbox, Xfwm or KWin (tested with Openbox); tiling window managers such as i3 arrange windows themselves. Each desktop and monitor has its own layout; windows on all desktops share one per monitor. Dialogs, transient and fixed-size windows, minimized, maximized and fullscreen windows, and tt-pane itself stay out. `float_apps` matches the WM_CLASS class, such as `XTerm` or `firefox`. Terminals that resize in whole character cells can leave a gap of a few pixels in their tile. Holding the mouse button pauses tiling. Other Wayland compositors keep ordinary snapping.

@@ -79,6 +79,9 @@ pub struct DockRequest {
     pub gaps: crate::geometry::SnapGaps,
     /// Keep the panel above floating windows. Off, they can cover it.
     pub on_top: bool,
+    /// Keep the previews current. macOS captures them, and off, does so
+    /// rarely; elsewhere where the windows are parked decides it.
+    pub live: bool,
 }
 
 /// Where the panel and its slots ended up, in screen pixels. There is no
@@ -845,6 +848,7 @@ mod tests {
             numbered: false,
             gaps: crate::geometry::SnapGaps { inner: 4, outer: 8 },
             on_top: true,
+            live: true,
         };
         assert!(above_windows(&request, false, false, false));
         assert!(!above_windows(&request, false, true, false));

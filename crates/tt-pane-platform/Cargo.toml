@@ -28,4 +28,7 @@ core-foundation = "0.10"
 core-graphics = "0.24"
 objc2 = "0.6"
 objc2-foundation = "0.3"
-objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSResponder", "NSScreen", "NSWorkspace", "NSRunningApplication"] }
+objc2-quartz-core = "0.3"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSResponder", "NSScreen", "NSWorkspace", "NSRunningApplication", "NSColor", "NSEvent", "NSFont", "NSAttributedString", "NSGraphics", "NSImage", "NSPanel", "NSView", "NSWindow", "objc2-quartz-core"] }

@@ -1,11 +1,14 @@
-//! Experimental dock (Windows, and GNOME on X11 and Wayland): windows docked into a panel along one screen
-//! edge show as live previews. Clicking one brings that window into the arena
+//! Experimental dock (Windows, macOS, and GNOME on X11 and Wayland): windows docked into a panel
+//! along one screen edge show as live previews. Clicking one brings that window into the arena
 //! (the work area the panel leaves), and focusing any other window sends it back.
 //!
 //! Membership lives in the `.dock.json` sidecar, guarded by the cycle lock like
 //! centered groups, so the CLI and the tray process share it. The tray process
 //! owns the panel and reconciles it with the saved state.
-#![cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+#![cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos")),
+    allow(dead_code)
+)]
 use crate::geometry::{Action, Rect};
 pub use crate::platform::dock::{DockEdge, DockFill, Toward};
 use anyhow::{Context, Result};
@@ -84,14 +87,12 @@ pub(crate) fn pick_target(members: &[u64], current: Option<u64>, step: PickStep)
 
 /// The window dock pick mode chose last and its place in the dock then, so
 /// the next pick mode starts there instead of at the first preview.
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LastPick {
     handle: u64,
     slot: usize,
 }
 
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 impl LastPick {
     fn of(members: &[u64], handle: u64) -> Option<Self> {
         let slot = members.iter().position(|&m| m == handle)?;
@@ -109,12 +110,11 @@ impl LastPick {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 static LAST_PICK: std::sync::Mutex<Option<LastPick>> = std::sync::Mutex::new(None);
 
 /// The window a pick step counts from: the one waiting to come out, the one
 /// out of the dock, or, as pick mode starts, the one picked last time.
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 fn pick_current(
     members: &[u64],
     pending: Option<u64>,
@@ -674,7 +674,7 @@ impl DragTracker {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod native {
     use super::*;
     use crate::platform;
@@ -762,7 +762,7 @@ mod native {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn cycle_lock(path: &Path) -> Result<File> {
     Ok(std::fs::OpenOptions::new()
         .create(true)
@@ -774,7 +774,7 @@ fn cycle_lock(path: &Path) -> Result<File> {
 
 /// `tt-pane apply dock`: dock the window, or undock a docked one. The caller
 /// holds the cycle lock.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) fn toggle(
     config: &crate::config::Config,
     path: &Path,
@@ -800,7 +800,7 @@ pub(crate) fn toggle(
 /// One key of dock pick mode: choose the window it names, which the tray
 /// brings out at its next observation. `Ok(false)` when the dock is empty, so
 /// the mode should end.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) fn pick(config: &crate::config::Config, path: &Path, step: PickStep) -> Result<bool> {
     use crate::platform;
     anyhow::ensure!(
@@ -847,7 +847,7 @@ pub(crate) fn pick(config: &crate::config::Config, path: &Path, step: PickStep) 
 
 /// Positioning a docked window with another action takes it out of the dock.
 /// The caller holds the cycle lock.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) fn release(path: &Path, window: Option<u64>) -> Result<()> {
     if !Dock::exists(path) {
         return Ok(());
@@ -872,7 +872,7 @@ pub(crate) fn release(path: &Path, window: Option<u64>) -> Result<()> {
 
 /// The tray's periodic dock work: show or hide the panel, activate clicked
 /// previews, return the active window when focus moves, and dock dropped windows.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub fn observe(config: &crate::config::Config, path: &Path, drag: &mut DragTracker) -> Result<()> {
     use crate::platform;
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -897,7 +897,14 @@ pub fn observe(config: &crate::config::Config, path: &Path, drag: &mut DragTrack
         platform::cursor_position(),
         layout.as_ref().map(|l| l.panel),
         &dock,
-        |handle| platform::docked_window(handle).map(|(_, bounds)| bounds),
+        |handle| {
+            // By the time macOS shows that a window is moving, it has moved.
+            #[cfg(target_os = "macos")]
+            if let Some(start) = platform::moving_from(handle) {
+                return Some(start);
+            }
+            platform::docked_window(handle).map(|(_, bounds)| bounds)
+        },
     );
     let clicks = platform::take_dock_clicks();
     for (handle, to) in platform::take_dock_moves() {
@@ -915,7 +922,12 @@ pub fn observe(config: &crate::config::Config, path: &Path, drag: &mut DragTrack
         dock.step(&desktop, &clicks)
     });
     let area = platform::dock_layout().and_then(|layout| layout.area);
-    if area != dock.panel() {
+    // Nothing stops a window from being zoomed over a full panel on macOS.
+    #[cfg(target_os = "macos")]
+    let covered = platform::take_dock_covered();
+    #[cfg(not(target_os = "macos"))]
+    let covered = false;
+    if area != dock.panel() || covered {
         // Squeezed windows glide to their new size like any other snap.
         let snapped = snapped_windows(config, &path, area);
         platform::with_snap_animation(config.animation.duration(), || {
@@ -942,13 +954,14 @@ pub fn observe(config: &crate::config::Config, path: &Path, drag: &mut DragTrack
         numbered: platform::dock_picking(),
         gaps: config.gaps,
         on_top: config.dock.always_on_top,
+        live: config.dock.live_previews,
     })?;
     result
 }
 
 /// Snapped windows on the dock monitor that the panel `area` covers. Automatic
 /// tiling arranges its own windows, so none are offered while it is on.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn snapped_windows(
     config: &crate::config::Config,
     path: &Path,
@@ -965,10 +978,22 @@ fn snapped_windows(
     else {
         return Vec::new();
     };
+    // macOS reserves no space, so windows can still reach under a full panel.
+    // One that fills the screen covers a short panel instead of making room.
+    #[cfg(target_os = "macos")]
+    let (snap_area, zoomed) = {
+        let Ok(full) = platform::dock_full_work_area() else {
+            return Vec::new();
+        };
+        (full, (full == work).then_some(full))
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (snap_area, zoomed) = (work, None::<Rect>);
     desktop
         .windows
         .into_iter()
         .map(|w| w.snapshot)
+        .filter(|s| zoomed.is_none_or(|full| !crate::positioning::near(s.bounds, full)))
         // On X11 tiling works out its own work areas, which can differ from
         // GNOME's by the top bar, so any window on the dock monitor counts.
         .filter(|s| {
@@ -978,7 +1003,7 @@ fn snapped_windows(
                 platform::dock::intersects(s.area, work)
             }) && platform::dock::intersects(s.bounds, area)
         })
-        .filter(|s| platform::is_edge_snapped(s.bounds, work, config.gaps))
+        .filter(|s| platform::is_edge_snapped(s.bounds, snap_area, config.gaps))
         .map(|s| (s.handle, s.id, s.bounds))
         .collect()
 }
@@ -1084,7 +1109,7 @@ impl Drop for Observer {
 /// Put every docked window back and remove the panel, for quitting or turning
 /// the dock off. With `remember`, for quitting, the next start docks the
 /// windows again.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub fn shutdown(path: &Path, remember: bool) -> Result<()> {
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let result = (|| {
