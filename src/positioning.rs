@@ -445,21 +445,11 @@ fn apply_inner(
         .open(sidecar(&path, ".cycle.lock"))
         .context("Open positioning cycle lock")?;
     lock.lock().context("Lock positioning cycle")?;
-    #[cfg(any(windows, target_os = "linux"))]
     if action == Action::Dock {
-        ensure!(
-            platform::dock_supported(),
-            "The dock needs Windows or GNOME (X11 or Wayland)"
-        );
+        ensure!(platform::dock_supported(), platform::DOCK_UNSUPPORTED);
         return crate::dock::toggle(config, &path, window);
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    ensure!(
-        action != Action::Dock,
-        "The dock needs Windows or GNOME (X11 or Wayland)"
-    );
     // Positioning a docked window by any other means takes it out of the dock.
-    #[cfg(any(windows, target_os = "linux"))]
     if !action.focuses() && platform::dock_supported() {
         crate::dock::release(&path, window)?;
     }
@@ -570,15 +560,12 @@ fn apply_inner(
     }
     let mut next = None;
     // Snaps stop short of the dock panel where it covers them.
-    #[cfg(any(windows, target_os = "linux"))]
     let mut dock = if config.dock.enabled && crate::dock::Dock::exists(&path) {
         Some(crate::dock::Dock::load(&path)?)
     } else {
         None
     };
-    #[cfg(any(windows, target_os = "linux"))]
     let dock_panel = dock.as_ref().and_then(|d| d.panel());
-    #[cfg(any(windows, target_os = "linux"))]
     let mut squeeze: Option<(String, Rect, Rect)> = None;
     // Animate this single-window snap from its live bounds,
     // snapped or not. Tiling and group moves above and below stay instant.
@@ -617,7 +604,6 @@ fn apply_inner(
                     };
                 }
             }
-            #[cfg(any(windows, target_os = "linux"))]
             if let Some(panel) = dock_panel
                 && platform::dock::intersects(area, panel)
             {
@@ -637,7 +623,6 @@ fn apply_inner(
             Ok(target)
         })
     })?;
-    #[cfg(any(windows, target_os = "linux"))]
     if let (Some(dock), Some((id, original, _))) = (dock.as_mut(), squeeze)
         && let Some(handle) = id.rsplit(':').next().and_then(|s| s.parse().ok())
     {

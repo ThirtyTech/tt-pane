@@ -639,6 +639,7 @@ mod tests {
             numbered: false,
             gaps: crate::geometry::SnapGaps { inner: 4, outer: 8 },
             on_top: true,
+            live: true,
         }
     }
 

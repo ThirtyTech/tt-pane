@@ -155,6 +155,14 @@ pub use linux::{
 };
 #[cfg(target_os = "macos")]
 pub use macos::{
+    DockLayout, DockRequest, activate_handle, cursor_position, dock_full_work_area, dock_layout,
+    dock_monitor, dock_parked, dock_picking, dock_running, docked_window, hide_dock, is_hidden,
+    is_minimized, lift_window, moving_from, moving_window, park_window, pending_dock_pick,
+    pick_dock, place_window, screen_recording_allowed, set_dock_picking, set_docked, show_dock,
+    stow_window, take_dock_clicks, take_dock_covered, take_dock_moves,
+};
+#[cfg(target_os = "macos")]
+pub use macos::{
     WindowSnapshot, accessibility_trusted, focus_snapshot, foreground_handle, move_snapshot,
     move_tiling_window, show_alert, tiling_desktop, window_snapshot,
 };
@@ -179,11 +187,19 @@ pub use windows::{attach_parent_console, ctrl_c_requested, quit_on_ctrl_c};
 #[cfg(windows)]
 pub use windows::{move_tiling_window, tiling_desktop};
 
-/// The dock needs live window thumbnails: DWM on Windows, and the GNOME Shell
-/// extension's window clones on GNOME, in X11 and Wayland sessions alike.
+/// The dock needs live window thumbnails: DWM on Windows, ScreenCaptureKit on
+/// macOS 12.3 or later, and the GNOME Shell extension's window clones on GNOME,
+/// in X11 and Wayland sessions alike.
 pub fn dock_supported() -> bool {
-    cfg!(windows) || is_gnome()
+    #[cfg(target_os = "macos")]
+    return macos::capture_available();
+    #[cfg(not(target_os = "macos"))]
+    return cfg!(windows) || is_gnome();
 }
+
+/// What to say where `dock_supported` is false.
+pub const DOCK_UNSUPPORTED: &str =
+    "The dock needs Windows, macOS 12.3 or later, or GNOME (X11 or Wayland)";
 
 /// GNOME cannot tell a minimized window from a closed one, so unavailable
 /// members are released as before. macOS has no centered groups.

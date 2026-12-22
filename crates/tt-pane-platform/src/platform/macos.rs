@@ -17,6 +17,19 @@ use objc2_app_kit::{
 use objc2_foundation::NSString;
 use std::ffi::c_void;
 
+mod capture;
+mod dock;
+mod docked;
+
+pub use capture::{available as capture_available, screen_recording_allowed};
+pub use dock::{
+    DockLayout, DockRequest, activate_handle, cursor_position, dock_full_work_area, dock_layout,
+    dock_monitor, dock_parked, dock_picking, dock_running, docked_window, foreground_handle,
+    hide_dock, is_hidden, is_minimized, lift_window, moving_from, moving_window, park_window,
+    pending_dock_pick, pick_dock, place_window, set_dock_picking, set_docked, show_dock,
+    stow_window, take_dock_clicks, take_dock_covered, take_dock_moves,
+};
+
 #[link(name = "ApplicationServices", kind = "framework")]
 // SAFETY: These declarations match ApplicationServices AXUIElement.h/AXValue.h.
 // Core Foundation Boolean is an unsigned byte; AXValueType is a 32-bit enum.
@@ -35,6 +48,7 @@ unsafe extern "C" {
     -> i32;
     fn AXValueCreate(kind: u32, value: *const c_void) -> CFTypeRef;
     fn AXValueGetValue(value: CFTypeRef, kind: u32, output: *mut c_void) -> u8;
+    fn AXUIElementSetMessagingTimeout(element: CFTypeRef, seconds: f32) -> i32;
     fn AXUIElementPerformAction(element: CFTypeRef, action: CFStringRef) -> i32;
     fn AXUIElementIsAttributeSettable(
         element: CFTypeRef,
@@ -293,8 +307,12 @@ fn settable(window: &CFType, key: &str) -> bool {
 }
 
 struct ScreenInfo {
+    /// The screen with the menu bar comes first.
     frames: Vec<Rect>,
+    /// Without the menu bar, the Dock, and the strip a full dock panel reserves.
     work_areas: Vec<Rect>,
+    /// Without the menu bar and the Dock only, as other applications see them.
+    full_areas: Vec<Rect>,
 }
 
 impl ScreenInfo {
@@ -310,9 +328,17 @@ impl ScreenInfo {
             width: r.size.width.round() as i32,
             height: r.size.height.round() as i32,
         };
+        let full_areas: Vec<Rect> = screens.iter().map(|s| convert(s.visibleFrame())).collect();
+        let mut work_areas = full_areas.clone();
+        if let Some((strip, edge)) = docked::reserved(&docked::load())
+            && crate::dock::intersects(strip, work_areas[0])
+        {
+            work_areas[0] = crate::dock::arena(work_areas[0], strip, edge);
+        }
         Ok(Self {
             frames: screens.iter().map(|s| convert(s.frame())).collect(),
-            work_areas: screens.iter().map(|s| convert(s.visibleFrame())).collect(),
+            work_areas,
+            full_areas,
         })
     }
 
@@ -333,6 +359,7 @@ struct ListedWindow {
     pid: i32,
     layer: i64,
     rect: Rect,
+    onscreen: bool,
 }
 
 fn number(dict: &CFDictionary<CFString, CFType>, key: &str) -> Option<f64> {
@@ -344,14 +371,18 @@ fn number(dict: &CFDictionary<CFString, CFType>, key: &str) -> Option<f64> {
 /// On-screen windows on the current Space, front to back, in Accessibility coordinates.
 fn listed_windows() -> Result<Vec<ListedWindow>> {
     use core_graphics::window::{
-        copy_window_info, kCGNullWindowID, kCGWindowListExcludeDesktopElements,
-        kCGWindowListOptionOnScreenOnly,
+        kCGNullWindowID, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly,
     };
-    let list = copy_window_info(
+    list_windows(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
         kCGNullWindowID,
     )
-    .context("Could not list on-screen windows")?;
+}
+
+fn list_windows(options: u32, relative_to: u32) -> Result<Vec<ListedWindow>> {
+    use core_graphics::window::copy_window_info;
+    let list =
+        copy_window_info(options, relative_to).context("Could not list on-screen windows")?;
     Ok(list
         .iter()
         .filter_map(|item| {
@@ -367,7 +398,12 @@ fn listed_windows() -> Result<Vec<ListedWindow>> {
             if number(&info, "kCGWindowAlpha").is_some_and(|alpha| alpha <= 0.0) {
                 return None;
             }
+            let onscreen = info
+                .find(CFString::new("kCGWindowIsOnscreen"))
+                .and_then(|value| value.downcast::<CFBoolean>())
+                .is_some_and(bool::from);
             Some(ListedWindow {
+                onscreen,
                 number: number(&info, "kCGWindowNumber")? as u32,
                 pid: number(&info, "kCGWindowOwnerPID")? as i32,
                 layer: number(&info, "kCGWindowLayer")? as i64,
@@ -409,6 +445,7 @@ pub fn focus_window(action: Action, visibility: super::FocusVisibility) -> Resul
         visibility
     };
     let own_pid = std::process::id() as i32;
+    let record = docked::load();
     let mut selected_seen = false;
     let mut ax_windows = std::collections::HashMap::<i32, Vec<(CFType, Rect)>>::new();
     let mut above = Vec::new();
@@ -417,7 +454,12 @@ pub fn focus_window(action: Action, visibility: super::FocusVisibility) -> Resul
     // Windows at or above the Dock layer (menu bar, Dock, overlays) are not app windows.
     for listed in listed_windows()?
         .into_iter()
-        .filter(|w| (0..20).contains(&w.layer))
+        .filter(|w| (0..20).contains(&w.layer) && Some(w.number) != record.panel)
+        // Docked windows are out of reach, except the one focus moves from.
+        .filter(|w| {
+            (w.pid == front_pid && near(w.rect, current))
+                || !record.windows.contains(&window_id(w.pid, w.number))
+        })
     {
         let is_selected = !selected_seen && listed.pid == front_pid && near(listed.rect, current);
         selected_seen |= is_selected;
@@ -504,38 +546,28 @@ pub fn apply(resolve: &mut dyn FnMut(&str, Rect, Rect) -> Result<Rect>) -> Resul
     // SAFETY: Create returned a non-null owned (+1) CF object, adopted once.
     let app = unsafe { CFType::wrap_under_create_rule(raw) };
     let window = attribute(&app, "AXFocusedWindow")?;
-    let position = attribute(&window, "AXPosition")?;
-    let size = attribute(&window, "AXSize")?;
-    let point = read_position(&position)?;
-    let dimensions = read_size(&size)?;
-    let current = Rect {
-        x: point.x.round() as i32,
-        y: point.y.round() as i32,
-        width: dimensions.width.round() as i32,
-        height: dimensions.height.round() as i32,
-    };
-    let screens = NSScreen::screens(mtm);
-    let primary = screens.firstObject().context("No screens found")?;
-    let frame = primary.frame();
-    let primary_top = frame.origin.y + frame.size.height;
-    // Cocoa uses bottom-left origins; Accessibility uses the primary screen's top-left.
-    let convert = |r: objc2_foundation::NSRect| Rect {
-        x: r.origin.x.round() as i32,
-        y: (primary_top - r.origin.y - r.size.height).round() as i32,
-        width: r.size.width.round() as i32,
-        height: r.size.height.round() as i32,
-    };
-    let frames: Vec<Rect> = screens
-        .iter()
-        .map(|screen| convert(screen.frame()))
-        .collect();
-    let index = monitor_for(current, &frames).context("No monitor found")?;
-    let area = convert(screens.objectAtIndex(index).visibleFrame());
-    // Include the application PID with the native AX element's identity hash.
-    // SAFETY: window owns a live Core Foundation reference for this synchronous query.
-    let identity = unsafe { core_foundation::base::CFHash(window.as_CFTypeRef()) };
-    let id = format!("ax:{}:{identity}", application.processIdentifier());
+    let current = read_rect(&window)?;
+    let area = ScreenInfo::read(mtm)?
+        .work_area(current)
+        .context("No monitor found")?;
+    // The window number is what tiling and the dock know the window by. Fall
+    // back to the native AX element's identity hash.
+    let pid = application.processIdentifier();
+    let id = window_number(&window).map_or_else(
+        || {
+            // SAFETY: window owns a live Core Foundation reference for this synchronous query.
+            let identity = unsafe { core_foundation::base::CFHash(window.as_CFTypeRef()) };
+            format!("ax:{pid}:{identity}")
+        },
+        |number| window_id(pid, number),
+    );
     let target = resolve(&id, area, current)?;
+    move_window(&window, current, target)
+}
+
+/// Move a window from `current` to `target`, gliding there when
+/// `with_snap_animation` asks for it. Returns where it ended up.
+fn move_window(window: &CFType, current: Rect, target: Rect) -> Result<Rect> {
     if let Some(duration) = crate::snap_animation() {
         let mut last = current;
         crate::animation::run(
@@ -548,11 +580,11 @@ pub fn apply(resolve: &mut dyn FnMut(&str, Rect, Rect) -> Result<Rect>) -> Resul
                 // Shrink before moving and move before growing, so no frame
                 // pushes the window past the screen edge it travels along.
                 if frame.width < last.width || frame.height < last.height {
-                    set_size(&window, &size)?;
-                    set_position(&window, &point)?;
+                    set_size(window, &size)?;
+                    set_position(window, &point)?;
                 } else {
-                    set_position(&window, &point)?;
-                    set_size(&window, &size)?;
+                    set_position(window, &point)?;
+                    set_size(window, &size)?;
                 }
                 last = frame;
                 Ok(())
@@ -562,22 +594,15 @@ pub fn apply(resolve: &mut dyn FnMut(&str, Rect, Rect) -> Result<Rect>) -> Resul
     }
     let size = CGSize::new(target.width as f64, target.height as f64);
     let point = CGPoint::new(target.x as f64, target.y as f64);
-    set_size(&window, &size)?;
-    set_position(&window, &point)?;
+    set_size(window, &size)?;
+    set_position(window, &point)?;
     // Some applications constrain the first resize against the previous monitor.
-    set_size(&window, &size)?;
-    let actual_position = read_position(&attribute(&window, "AXPosition")?)?;
-    let actual_size = read_size(&attribute(&window, "AXSize")?)?;
-    let actual = Rect {
-        x: actual_position.x.round() as i32,
-        y: actual_position.y.round() as i32,
-        width: actual_size.width.round() as i32,
-        height: actual_size.height.round() as i32,
-    };
+    set_size(window, &size)?;
+    let actual = read_rect(window)?;
     let aligned = current.align_width_result(target, actual);
     if aligned.x != actual.x {
-        set_position(&window, &CGPoint::new(aligned.x as f64, actual.y as f64))?;
-        let point = read_position(&attribute(&window, "AXPosition")?)?;
+        set_position(window, &CGPoint::new(aligned.x as f64, actual.y as f64))?;
+        let point = read_position(&attribute(window, "AXPosition")?)?;
         return Ok(Rect {
             x: point.x.round() as i32,
             y: point.y.round() as i32,
@@ -613,45 +638,23 @@ fn main_thread() -> Result<MainThreadMarker> {
     MainThreadMarker::new().context("Window control must run on the macOS main thread")
 }
 
-/// Owner of an on-screen window; minimized windows and other Spaces report none.
-fn owner(number: u32) -> Option<i32> {
-    use core_graphics::window::{copy_window_info, kCGWindowListOptionIncludingWindow};
-    let list = copy_window_info(kCGWindowListOptionIncludingWindow, number)?;
-    let item = list.iter().next()?;
-    // SAFETY: The window list holds live CFDictionaries retained by the array.
-    let info: CFDictionary<CFString, CFType> =
-        unsafe { CFDictionary::wrap_under_get_rule((*item).cast()) };
-    let onscreen = info
-        .find(CFString::new("kCGWindowIsOnscreen"))
-        .and_then(|value| value.downcast::<CFBoolean>())
-        .is_some_and(bool::from);
-    if !onscreen {
-        return None;
-    }
-    number_value(&info, "kCGWindowOwnerPID")
-}
-
-fn number_value(dict: &CFDictionary<CFString, CFType>, key: &str) -> Option<i32> {
-    number(dict, key).map(|value| value as i32)
+/// An on-screen window; minimized windows and other Spaces report none.
+fn onscreen_window(number: u32) -> Option<ListedWindow> {
+    use core_graphics::window::kCGWindowListOptionIncludingWindow;
+    list_windows(kCGWindowListOptionIncludingWindow, number)
+        .ok()?
+        .into_iter()
+        .find(|window| window.number == number && window.onscreen)
 }
 
 /// The live AX window and its current frame, if it is still a restored standard window.
 fn find_window(handle: u64) -> Option<(i32, CFType, Rect)> {
     let number = u32::try_from(handle).ok()?;
-    let pid = owner(number)?;
+    let pid = onscreen_window(number)?.pid;
     application_windows(pid)
         .into_iter()
         .find(|(window, _)| window_number(window) == Some(number))
         .map(|(window, rect)| (pid, window, rect))
-}
-
-pub fn foreground_handle() -> Option<u64> {
-    if !accessibility_trusted(false) {
-        return None;
-    }
-    let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-    let app = application_element(front.processIdentifier()).ok()?;
-    window_number(&attribute(&app, "AXFocusedWindow").ok()?).map(u64::from)
 }
 
 /// Read without restoring, activating, or repositioning a window. Minimized
@@ -770,6 +773,7 @@ pub fn tiling_desktop() -> Result<super::TilingDesktop> {
         .into_iter()
         .filter(|w| w.layer == 0 && w.pid != own)
         .collect();
+    let docked = docked::load().windows;
     let spaces = window_spaces(&listed.iter().map(|w| w.number).collect::<Vec<_>>());
     let space = |number: u32| {
         spaces
@@ -801,8 +805,11 @@ pub fn tiling_desktop() -> Result<super::TilingDesktop> {
             let Some(number) = window_number(&window) else {
                 continue;
             };
-            result.identities.push(window_id(pid, number));
-            if flag(&window, "AXMinimized")
+            let id = window_id(pid, number);
+            let is_docked = docked.contains(&id);
+            result.identities.push(id);
+            if is_docked
+                || flag(&window, "AXMinimized")
                 || flag(&window, "AXFullScreen")
                 || !settable(&window, "AXSize")
                 || !listed.iter().any(|w| w.number == number)
