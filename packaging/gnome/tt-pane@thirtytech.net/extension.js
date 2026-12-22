@@ -22,7 +22,11 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const BUS_NAME = 'net.thirtytech.TtPane';
 const OBJECT_PATH = '/net/thirtytech/TtPane';
-const API_VERSION = 6;
+const API_VERSION = 7;
+
+// How far off the panel a preview must be dropped to undock its window, as in
+// tt-pane's own dock. Nearer drops change nothing.
+const UNDOCK_DISTANCE = 24;
 
 const INTERFACE = `<node>
   <interface name="net.thirtytech.TtPane">
@@ -119,6 +123,9 @@ const INTERFACE = `<node>
     <method name="DockEvents">
       <arg type="at" direction="out" name="clicks"/>
       <arg type="a(tu)" direction="out" name="moves"/>
+    </method>
+    <method name="DockUndocks">
+      <arg type="a(tii)" direction="out" name="undocks"/>
     </method>
     <method name="DockState">
       <arg type="t" direction="out" name="moving"/>
@@ -349,7 +356,12 @@ class Dock {
         this.shown = [];
         this.clicks = [];
         this.moves = [];
+        this.undocks = [];
+        // Windows on their way out of the dock, by handle: still hidden, with
+        // a stand-in gliding for them.
+        this.lifting = new Set();
         this.pressed = null;
+        this.grab = null;
         this.reorderTo = null;
         this.glides = new Set();
         this.moving = 0;
@@ -407,7 +419,8 @@ class Dock {
         const window = findDocked(handle);
         if (!docked) {
             this.marked.delete(handle);
-            if (window)
+            // A window being lifted shows itself once it is in place.
+            if (window && !this.lifting.has(handle))
                 this.setHidden(window, handle, false);
             return;
         }
@@ -516,8 +529,10 @@ class Dock {
             this.place(window, target, false);
             return;
         }
+        this.lifting.add(handle);
         this.glide(window, slot, target, duration, box => {
             if (findDocked(handle) !== window) {
+                this.lifting.delete(handle);
                 this.finishGlide(box);
                 return;
             }
@@ -530,6 +545,7 @@ class Dock {
                     Math.abs(frame.height - target[3]) <= 2;
                 if (!sized && waited < 200 && findDocked(handle) === window)
                     return GLib.SOURCE_CONTINUE;
+                this.lifting.delete(handle);
                 if (findDocked(handle) === window)
                     this.setHidden(window, handle, false);
                 this.finishGlide(box);
@@ -546,7 +562,7 @@ class Dock {
             this.panel.connect('button-press-event', (_actor, event) => this.press(event));
             this.panel.connect('motion-event', (_actor, event) => this.motion(event));
             this.panel.connect('button-release-event', (_actor, event) => this.releaseButton(event));
-            this.panel.connect('leave-event', () => this.cancelDrag());
+            this.panel.connect('key-press-event', (_actor, event) => this.key(event));
             this.dropSlot = new St.Widget({visible: false});
             this.frame = new St.Widget({
                 visible: false,
@@ -599,12 +615,12 @@ class Dock {
         this.layout = null;
         this.members = [];
         this.shown = [];
-        this.pressed = null;
-        this.reorderTo = null;
+        this.undocks = [];
     }
 
     // Remove the panel and its previews, leaving the reserved strip.
     removePanel() {
+        this.endPress();
         for (const preview of this.previews.values())
             this.dropPreview(preview);
         this.previews.clear();
@@ -723,14 +739,18 @@ class Dock {
         const [x, y] = event.get_coords();
         const index = this.layout.slots.findIndex(r => contains(r, x, y));
         if (index >= 0 && index < this.shown.length) {
+            this.endPress();
             this.pressed = {handle: this.shown[index], x, y};
-            this.reorderTo = null;
+            // Keep getting the pointer's events once it leaves the panel, and
+            // the keyboard's, for Escape.
+            this.grab = global.stage.grab(this.panel);
         }
         return Clutter.EVENT_STOP;
     }
 
     // Past the drag threshold, a pressed preview takes the place nearest the
-    // pointer, the others making room for it.
+    // pointer, the others making room for it. Off the panel they go back to
+    // their places.
     motion(event) {
         if (!this.pressed || !this.layout)
             return Clutter.EVENT_PROPAGATE;
@@ -740,7 +760,9 @@ class Dock {
             Math.abs(x - this.pressed.x) <= threshold && Math.abs(y - this.pressed.y) <= threshold)
             return Clutter.EVENT_STOP;
         const slots = this.layout.slots.slice(0, this.members.length);
-        const to = nearestSlot(slots, this.layout.edge, x, y);
+        const to = contains(this.layout.panel, x, y)
+            ? nearestSlot(slots, this.layout.edge, x, y)
+            : this.members.indexOf(this.pressed.handle);
         if (to >= 0 && to !== this.reorderTo) {
             this.reorderTo = to;
             this.redraw();
@@ -754,14 +776,19 @@ class Dock {
         const [x, y] = event.get_coords();
         const {handle} = this.pressed;
         const to = this.reorderTo;
-        this.pressed = null;
-        this.reorderTo = null;
+        this.endPress();
         if (to !== null) {
             // Dropped on the panel: the dock takes the new order, shown until
             // tt-pane's next layout confirms it.
+            const [left, top, width, height] = this.layout.panel;
+            const near = [left - UNDOCK_DISTANCE, top - UNDOCK_DISTANCE,
+                width + 2 * UNDOCK_DISTANCE, height + 2 * UNDOCK_DISTANCE];
             if (contains(this.layout.panel, x, y)) {
                 this.moves.push([handle, to]);
                 reorder(this.members, handle, to);
+            } else if (!contains(near, x, y)) {
+                // Dropped clear of it: tt-pane undocks the window there.
+                this.undocks.push([handle, Math.round(x), Math.round(y)]);
             }
         } else {
             const index = this.layout.slots.findIndex(r => contains(r, x, y));
@@ -776,10 +803,25 @@ class Dock {
         if (!this.pressed)
             return;
         const dragging = this.reorderTo !== null;
-        this.pressed = null;
-        this.reorderTo = null;
+        this.endPress();
         if (dragging)
             this.redraw();
+    }
+
+    // Escape puts a dragged preview back.
+    key(event) {
+        if (!this.pressed || event.get_key_symbol() !== Clutter.KEY_Escape)
+            return Clutter.EVENT_PROPAGATE;
+        this.cancelDrag();
+        return Clutter.EVENT_STOP;
+    }
+
+    // Forget the pressed preview and let go of the pointer and keyboard.
+    endPress() {
+        this.pressed = null;
+        this.reorderTo = null;
+        this.grab?.dismiss();
+        this.grab = null;
     }
 }
 
@@ -964,6 +1006,14 @@ class Service {
         dock.clicks = [];
         dock.moves = [];
         return events;
+    }
+
+    // Previews dropped off the panel since the last call, and where. Apart from
+    // DockEvents, whose reply an older tt-pane still reads.
+    DockUndocks() {
+        const undocks = dock.undocks;
+        dock.undocks = [];
+        return undocks;
     }
 
     // The window the user is moving with the mouse, the pointer, and whether a

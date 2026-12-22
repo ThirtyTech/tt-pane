@@ -146,6 +146,7 @@ pub use linux::{
     dock_parked, dock_picking, dock_running, docked_window, hide_dock, is_hidden, is_minimized,
     lift_window, moving_window, park_window, pending_dock_pick, pick_dock, place_window,
     set_dock_picking, set_docked, show_dock, stow_window, take_dock_clicks, take_dock_moves,
+    take_dock_undocks, work_area_at,
 };
 /// Centered groups on Linux: implemented for GNOME on Wayland, inert elsewhere.
 #[cfg(target_os = "linux")]
@@ -166,7 +167,7 @@ pub use windows::{
     dock_parked, dock_picking, dock_running, docked_window, hide_dock, is_hidden, is_minimized,
     lift_window, moving_window, park_target, park_window, pending_dock_pick, pick_dock,
     place_window, set_dock_picking, set_docked, show_dock, stow_window, take_dock_clicks,
-    take_dock_moves,
+    take_dock_moves, take_dock_undocks, work_area_at,
 };
 #[cfg(windows)]
 pub use windows::{

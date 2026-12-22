@@ -616,6 +616,53 @@ impl Toward {
     }
 }
 
+/// How far off the panel, in pixels, a preview must be dropped to undock its
+/// window. Nearer drops miss the panel by accident and change nothing.
+pub const UNDOCK_DISTANCE: i32 = 24;
+
+/// What letting go of a dragged preview does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewDrop {
+    /// On the panel: the dock takes the new order.
+    Reorder,
+    /// Just off the panel: nothing changes.
+    Cancel,
+    /// Clear of the panel: the window leaves the dock.
+    Undock,
+}
+
+/// What letting go of a dragged preview at `point` does.
+pub fn preview_drop(panel: Rect, point: (i32, i32)) -> PreviewDrop {
+    let near = Rect {
+        x: panel.x - UNDOCK_DISTANCE,
+        y: panel.y - UNDOCK_DISTANCE,
+        width: panel.width + 2 * UNDOCK_DISTANCE,
+        height: panel.height + 2 * UNDOCK_DISTANCE,
+    };
+    if contains(panel, point) {
+        PreviewDrop::Reorder
+    } else if contains(near, point) {
+        PreviewDrop::Cancel
+    } else {
+        PreviewDrop::Undock
+    }
+}
+
+/// A rectangle of `size` centered on `point` and kept inside `area`, shrunk to
+/// fit when it is larger.
+pub fn rect_at_point((width, height): (i32, i32), (x, y): (i32, i32), area: Rect) -> Rect {
+    let width = width.min(area.width).max(1);
+    let height = height.min(area.height).max(1);
+    Rect {
+        x: (x - width / 2).min(area.x + area.width - width).max(area.x),
+        y: (y - height / 2)
+            .min(area.y + area.height - height)
+            .max(area.y),
+        width,
+        height,
+    }
+}
+
 pub fn contains(rect: Rect, (x, y): (i32, i32)) -> bool {
     x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height
 }
@@ -1180,6 +1227,49 @@ mod tests {
         assert!(!reorder(&mut order, &3, 1));
         assert!(!reorder(&mut order, &9, 0));
         assert_eq!(order, [4, 3, 1, 2]);
+    }
+
+    #[test]
+    fn dropping_a_preview_clear_of_the_panel_undocks_and_a_near_miss_does_not() {
+        let panel = Rect {
+            x: 100,
+            y: 900,
+            width: 400,
+            height: 100,
+        };
+        assert_eq!(preview_drop(panel, (100, 900)), PreviewDrop::Reorder);
+        assert_eq!(preview_drop(panel, (300, 899)), PreviewDrop::Cancel);
+        assert_eq!(
+            preview_drop(panel, (300, 900 - UNDOCK_DISTANCE)),
+            PreviewDrop::Cancel
+        );
+        assert_eq!(
+            preview_drop(panel, (300, 899 - UNDOCK_DISTANCE)),
+            PreviewDrop::Undock
+        );
+        // Past the panel's end along its edge counts the same.
+        assert_eq!(preview_drop(panel, (510, 950)), PreviewDrop::Cancel);
+        assert_eq!(preview_drop(panel, (900, 950)), PreviewDrop::Undock);
+    }
+
+    #[test]
+    fn a_window_placed_at_a_point_is_centered_there_and_stays_in_the_area() {
+        let area = Rect {
+            x: -1000,
+            y: 40,
+            width: 1000,
+            height: 800,
+        };
+        let at = |size, point| {
+            let r = rect_at_point(size, point, area);
+            (r.x, r.y, r.width, r.height)
+        };
+        assert_eq!(at((300, 200), (-500, 400)), (-650, 300, 300, 200));
+        assert_eq!(at((300, 200), (-990, 50)), (-1000, 40, 300, 200));
+        assert_eq!(at((300, 200), (-5, 835)), (-300, 640, 300, 200));
+        // Larger than the area: shrunk to it.
+        assert_eq!(at((3000, 200), (-500, 400)), (-1000, 300, 1000, 200));
+        assert_eq!(at((3000, 2000), (-5, 50)), (-1000, 40, 1000, 800));
     }
 
     #[test]

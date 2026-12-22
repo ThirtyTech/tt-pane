@@ -66,6 +66,7 @@ struct State {
     reserved: Option<Rect>,
     clicks: Vec<u64>,
     moves: Vec<(u64, usize)>,
+    undocks: Vec<(u64, (i32, i32))>,
     /// The window dock pick mode chose last, waiting for the next observation.
     picked: Option<u64>,
     picking: bool,
@@ -81,6 +82,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     reserved: None,
     clicks: Vec::new(),
     moves: Vec::new(),
+    undocks: Vec::new(),
     picked: None,
     picking: false,
     parks: BTreeMap::new(),
@@ -129,6 +131,16 @@ fn hold() -> Result<(Rect, Rect, bool)> {
 /// strip, the work area excludes it.
 pub fn dock_monitor() -> Result<(Rect, Rect)> {
     monitors().map(|(monitor, work, _)| (monitor, work))
+}
+
+/// The part of the monitor at `point` windows can use, without GNOME's bars.
+/// GNOME keeps those on the primary monitor.
+pub fn work_area_at(point: (i32, i32)) -> Option<Rect> {
+    let (primary, work, all) = monitors().ok()?;
+    if dock::contains(primary, point) {
+        return Some(work);
+    }
+    all.into_iter().find(|m| dock::contains(*m, point))
 }
 
 /// `work` with the strip the panel reserves given back, so the panel is laid
@@ -295,6 +307,7 @@ pub fn hide_dock() {
         state.layout = None;
         state.clicks.clear();
         state.moves.clear();
+        state.undocks.clear();
         state.picked = None;
         state.sent.take().is_some() || state.reserved.take().is_some()
     };
@@ -312,8 +325,18 @@ pub fn dock_layout() -> Option<DockLayout> {
 /// Previews clicked, and previews moved with their new places.
 type Events = (Vec<u64>, Vec<(u64, u32)>);
 
-/// Collect the clicks and moves made on the panel since the last call.
+/// Collect the clicks, moves and undocks made on the panel since the last call.
 fn fetch_events() {
+    // A method of its own, because an extension loaded before this tt-pane
+    // lacks it; clicks and moves keep working there. Without a panel there is
+    // no preview to drag off it.
+    if lock().sent.is_some()
+        && let Ok(undocks) = call::<_, Vec<(u64, i32, i32)>>("DockUndocks", &())
+    {
+        lock()
+            .undocks
+            .extend(undocks.into_iter().map(|(h, x, y)| (h, (x, y))));
+    }
     let Ok((clicks, moves)): Result<Events> = call("DockEvents", &()) else {
         return;
     };
@@ -338,6 +361,12 @@ pub fn take_dock_clicks() -> Vec<u64> {
 /// new place in the dock. `take_dock_clicks` collects them.
 pub fn take_dock_moves() -> Vec<(u64, usize)> {
     std::mem::take(&mut lock().moves)
+}
+
+/// Previews dropped off the panel since the last call: each window and where
+/// it was dropped. `take_dock_clicks` collects them.
+pub fn take_dock_undocks() -> Vec<(u64, (i32, i32))> {
+    std::mem::take(&mut lock().undocks)
 }
 
 /// Bring `handle` out of the dock at the next observation, as if its preview

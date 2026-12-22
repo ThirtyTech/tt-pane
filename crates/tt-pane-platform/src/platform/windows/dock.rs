@@ -5,7 +5,7 @@
 //! tt-pane feature (tiling, centered groups, focus) leaves them alone.
 use super::{DpiContext, from_rect};
 use crate::{
-    dock::{self, DockEdge, DockFill},
+    dock::{self, DockEdge, DockFill, PreviewDrop},
     geometry::Rect,
 };
 use anyhow::{Result, ensure};
@@ -21,7 +21,7 @@ use windows::{
         Graphics::{Dwm::*, Gdi::*},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
+            Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, VK_ESCAPE},
             Shell::*,
             WindowsAndMessaging::*,
         },
@@ -38,6 +38,9 @@ struct Shared {
     /// Previews dragged to a new place since the last observation: the window
     /// and its new place in the dock.
     moves: Vec<(u64, usize)>,
+    /// Previews dropped off the panel since the last observation: the window
+    /// and where it was dropped, in screen pixels.
+    undocks: Vec<(u64, (i32, i32))>,
     /// The window dock pick mode chose last, waiting for the next observation.
     picked: Option<u64>,
     /// Dock pick mode is on.
@@ -53,6 +56,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     layout: None,
     clicks: Vec::new(),
     moves: Vec::new(),
+    undocks: Vec::new(),
     picked: None,
     picking: false,
     covering: Covering {
@@ -70,6 +74,11 @@ const DOCKED_PROP: PCWSTR = w!("tt-pane.docked");
 const WM_DOCK_UPDATE: u32 = WM_APP + 0x40;
 const WM_DOCK_APPBAR: u32 = WM_APP + 0x41;
 const WM_DOCK_REPOSITION: u32 = WM_APP + 0x42;
+
+/// While a preview is pressed, this timer looks for Escape: the panel never
+/// takes the keyboard focus, so it gets no key messages.
+const ESCAPE_TIMER: usize = 1;
+const ESCAPE_INTERVAL_MS: u32 = 30;
 
 /// The panel is a colour-keyed layered window: pixels painted in this colour
 /// are see-through and let clicks fall through to the desktop. It is nearly
@@ -151,6 +160,7 @@ pub fn hide_dock() {
     shared.layout = None;
     shared.clicks.clear();
     shared.moves.clear();
+    shared.undocks.clear();
     shared.picked = None;
 }
 
@@ -172,6 +182,12 @@ pub fn take_dock_clicks() -> Vec<u64> {
 /// were dropped: each window and its new place in the dock.
 pub fn take_dock_moves() -> Vec<(u64, usize)> {
     std::mem::take(&mut lock().moves)
+}
+
+/// Previews dropped off the panel since the last call: each window and where
+/// it was dropped, in screen pixels.
+pub fn take_dock_undocks() -> Vec<(u64, (i32, i32))> {
+    std::mem::take(&mut lock().undocks)
 }
 
 /// Bring `handle` out of the dock at the next observation, as if its preview
@@ -237,6 +253,21 @@ pub fn dock_monitor() -> Result<(Rect, Rect)> {
         );
         Ok((from_rect(info.rcMonitor), from_rect(info.rcWork)))
     }
+}
+
+/// The work area of the monitor at `point`, or of the nearest one.
+pub fn work_area_at((x, y): (i32, i32)) -> Option<Rect> {
+    let _dpi = DpiContext::enter();
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: The output buffer is live, initialized and correctly sized.
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info).as_bool()
+    }
+    .then(|| from_rect(info.rcWork))
 }
 
 pub(super) fn is_docked(window: HWND) -> bool {
@@ -1221,12 +1252,16 @@ unsafe extern "system" fn procedure(
                 });
                 if pressed.is_some() {
                     SetCapture(window);
+                    // Forget an Escape pressed before the drag.
+                    let _ = GetAsyncKeyState(VK_ESCAPE.0 as i32);
+                    SetTimer(Some(window), ESCAPE_TIMER, ESCAPE_INTERVAL_MS, None);
                 }
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
                 // Past the drag threshold, a pressed preview follows the cursor
-                // along the panel, the others making room for it.
+                // along the panel, the others making room for it. Off the panel
+                // they go back to their places.
                 let moved = PANEL.with(|cell| {
                     let Ok(mut panel) = cell.try_borrow_mut() else {
                         return false;
@@ -1241,11 +1276,19 @@ unsafe extern "system" fn procedure(
                     {
                         return false;
                     }
-                    let edge = lock().request.as_ref().map(|r| r.edge);
+                    let (edge, home) = {
+                        let shared = lock();
+                        let request = shared.request.as_ref();
+                        (
+                            request.map(|r| r.edge),
+                            request.and_then(|r| r.members.iter().position(|h| *h == handle)),
+                        )
+                    };
                     let rects: Vec<Rect> = panel.slots.iter().map(|(_, r)| *r).collect();
                     let to = edge
+                        .filter(|_| dock::contains(panel.rect, point))
                         .and_then(|edge| dock::nearest_slot(&rects, edge, point))
-                        .or_else(|| panel.slots.iter().position(|(h, _)| *h == handle));
+                        .or(home);
                     let changed = panel.reorder != to;
                     panel.reorder = to;
                     changed
@@ -1263,19 +1306,22 @@ unsafe extern "system" fn procedure(
                     let point = screen_point(&panel, lparam);
                     let (handle, _) = panel.pressed.take()?;
                     Some(match panel.reorder.take() {
-                        // Dropped on the panel: the dock takes the new order.
-                        Some(to) if dock::contains(panel.rect, point) => {
+                        Some(to) => {
                             let mut shared = lock();
-                            shared.moves.push((handle, to));
-                            // Keep showing the new order until the tray's
-                            // observation sends it back.
-                            if let Some(request) = &mut shared.request {
-                                dock::reorder(&mut request.members, &handle, to);
+                            match dock::preview_drop(panel.rect, point) {
+                                PreviewDrop::Reorder => {
+                                    shared.moves.push((handle, to));
+                                    // Keep showing the new order until the tray's
+                                    // observation sends it back.
+                                    if let Some(request) = &mut shared.request {
+                                        dock::reorder(&mut request.members, &handle, to);
+                                    }
+                                }
+                                PreviewDrop::Undock => shared.undocks.push((handle, point)),
+                                PreviewDrop::Cancel => {}
                             }
                             true
                         }
-                        // Dropped elsewhere: nothing changes.
-                        Some(_) => true,
                         None => {
                             let rects: Vec<Rect> = panel.slots.iter().map(|(_, r)| *r).collect();
                             if let Some(index) = dock::hit_test(&rects, point) {
@@ -1291,8 +1337,18 @@ unsafe extern "system" fn procedure(
                 }
                 LRESULT(0)
             }
+            WM_TIMER if wparam.0 == ESCAPE_TIMER => {
+                // Down now, or pressed since the last look.
+                if GetAsyncKeyState(VK_ESCAPE.0 as i32) != 0 {
+                    // Losing the capture cancels the drag.
+                    let _ = ReleaseCapture();
+                }
+                LRESULT(0)
+            }
             WM_CAPTURECHANGED => {
-                // Capture lost mid-drag, to another window: put the previews back.
+                // The press ended, or the capture was lost mid-drag to Escape
+                // or another window: then put the previews back.
+                let _ = KillTimer(Some(window), ESCAPE_TIMER);
                 let cancelled = PANEL.with(|cell| {
                     cell.try_borrow_mut().is_ok_and(|mut panel| {
                         let dragging = panel.reorder.take().is_some();

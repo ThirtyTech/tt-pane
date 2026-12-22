@@ -191,6 +191,8 @@ pub(crate) trait Native {
     fn hidden(&self, handle: u64) -> bool;
     /// The member's preview slot, where an activated window starts its glide.
     fn slot(&self, handle: u64) -> Option<Rect>;
+    /// The space for windows on the monitor at `point`, clear of the panel.
+    fn work_area_at(&self, point: (i32, i32)) -> Option<Rect>;
 }
 
 impl Dock {
@@ -383,35 +385,61 @@ impl Dock {
             .unwrap_or(self.members.len())
     }
 
+    /// Drop a member from the dock's state, leaving its window as it is.
+    fn remove(&mut self, handle: u64) -> Option<Member> {
+        let index = self.members.iter().position(|m| m.handle == handle)?;
+        self.active = self.active.filter(|&h| h != handle);
+        self.settled = self.settled.filter(|&h| h != handle);
+        Some(self.members.remove(index))
+    }
+
     fn undock(&mut self, native: &dyn Native, handle: u64) -> Result<()> {
-        let Some(index) = self.members.iter().position(|m| m.handle == handle) else {
+        let Some(member) = self.remove(handle) else {
             return Ok(());
         };
-        let member = self.members.remove(index);
-        if self.active == Some(handle) {
-            self.active = None;
-        }
-        if self.settled == Some(handle) {
-            self.settled = None;
-        }
         native.mark(handle, false)?;
         native.place(handle, member.restore, None)
     }
 
+    /// Undock a window whose preview was dropped off the panel at `point`: it
+    /// gets the size it had before it was docked, centered there, and focus.
+    pub(crate) fn undock_at(
+        &mut self,
+        native: &dyn Native,
+        handle: u64,
+        point: (i32, i32),
+    ) -> Result<()> {
+        self.prune(native);
+        // A window that's out in the arena glides from there, not its preview.
+        let from = if self.active == Some(handle) {
+            None
+        } else {
+            native.slot(handle)
+        };
+        let Some(member) = self.remove(handle) else {
+            return Ok(());
+        };
+        let size = (member.restore.width, member.restore.height);
+        let placed = match native.work_area_at(point) {
+            Some(area) => {
+                let target = crate::platform::dock::rect_at_point(size, point, area);
+                native.place(handle, target, from)
+            }
+            None => native.place(handle, member.restore, None),
+        };
+        // Unmarked only once it is in place: on GNOME that shows the parked
+        // window, which would peek out of its corner during the glide.
+        native.mark(handle, false)?;
+        placed?;
+        native.focus(handle)
+    }
+
     /// Take a member out without moving it, because the user positioned it.
     fn release(&mut self, native: &dyn Native, handle: u64) -> Result<()> {
-        let before = self.members.len();
-        self.members.retain(|m| m.handle != handle);
-        if self.members.len() == before {
-            return Ok(());
+        match self.remove(handle) {
+            Some(_) => native.mark(handle, false),
+            None => Ok(()),
         }
-        if self.active == Some(handle) {
-            self.active = None;
-        }
-        if self.settled == Some(handle) {
-            self.settled = None;
-        }
-        native.mark(handle, false)
     }
 
     pub(crate) fn toggle(&mut self, native: &dyn Native, handle: u64) -> Result<()> {
@@ -721,6 +749,16 @@ mod native {
                 .find(|(h, _)| *h == handle)
                 .map(|(_, rect)| rect)
         }
+        fn work_area_at(&self, point: (i32, i32)) -> Option<Rect> {
+            let area = platform::work_area_at(point)?;
+            // As in `arena`: a short panel is still inside the work area.
+            Some(match platform::dock_layout() {
+                Some(layout) if platform::dock::intersects(area, layout.panel) => {
+                    platform::dock::arena(area, layout.panel, self.edge)
+                }
+                _ => area,
+            })
+        }
     }
 }
 
@@ -865,8 +903,12 @@ pub fn observe(config: &crate::config::Config, path: &Path, drag: &mut DragTrack
     for (handle, to) in platform::take_dock_moves() {
         dock.move_member(handle, to);
     }
+    let undocks = platform::take_dock_undocks();
     let desktop = native::Desktop::new(config);
     let result = platform::with_snap_animation(config.animation.duration(), || {
+        for (handle, point) in undocks {
+            dock.undock_at(&desktop, handle, point)?;
+        }
         if let Some((handle, start)) = dropped {
             dock.dock_dropped(&desktop, handle, start)?;
         }
@@ -1088,6 +1130,8 @@ mod tests {
         foreground: RefCell<Option<u64>>,
         minimized: RefCell<Vec<u64>>,
         hidden: RefCell<Vec<u64>>,
+        /// No monitor can be read.
+        blind: bool,
     }
 
     const PARKED: Rect = Rect {
@@ -1192,6 +1236,9 @@ mod tests {
                 width: 160,
                 height: 90,
             })
+        }
+        fn work_area_at(&self, _point: (i32, i32)) -> Option<Rect> {
+            (!self.blind).then_some(ARENA)
         }
     }
 
@@ -1733,6 +1780,53 @@ mod tests {
         // Released elsewhere, nothing is docked.
         at(&mut drag, Some(6), (50, 950), &dock);
         assert_eq!(at(&mut drag, None, (50, 50), &dock), None);
+    }
+
+    #[test]
+    fn dropping_a_preview_off_the_panel_undocks_its_window_there() {
+        let fake = Fake::with(&[1, 2, 3]);
+        let mut dock = Dock::default();
+        dock.toggle(&fake, 1).unwrap();
+        dock.toggle(&fake, 2).unwrap();
+        dock.undock_at(&fake, 1, (1000, 500)).unwrap();
+        assert_eq!(dock.handles(), [2]);
+        assert_eq!(*fake.marked.borrow(), [2]);
+        // At its size from before it was docked, centered on the drop.
+        let expected = Rect {
+            x: 850,
+            y: 400,
+            width: 300,
+            height: 200,
+        };
+        assert_eq!(fake.bounds(1), expected);
+        assert_eq!(fake.log.borrow().last().unwrap(), "place 1 from true");
+        // It has the focus, and the next observation leaves it alone.
+        assert_eq!(fake.foreground(), Some(1));
+        dock.step(&fake, &[]).unwrap();
+        assert_eq!(dock.handles(), [2]);
+        assert_eq!(fake.bounds(1), expected);
+        // A window that isn't docked stays where it is.
+        let before = fake.bounds(3);
+        dock.undock_at(&fake, 3, (1000, 500)).unwrap();
+        assert_eq!(fake.bounds(3), before);
+        assert_eq!(fake.foreground(), Some(1));
+    }
+
+    #[test]
+    fn undocking_the_window_in_the_arena_by_its_preview_leaves_none_active() {
+        let mut fake = Fake::with(&[1]);
+        let original = fake.bounds(1);
+        let mut dock = Dock::default();
+        dock.toggle(&fake, 1).unwrap();
+        dock.step(&fake, &[1]).unwrap();
+        assert_eq!(dock.active(), Some(1));
+        // With no monitor to place it on, it goes back to where it was.
+        fake.blind = true;
+        dock.undock_at(&fake, 1, (1000, 500)).unwrap();
+        assert_eq!(dock.active(), None);
+        assert!(dock.handles().is_empty());
+        assert_eq!(fake.bounds(1), original);
+        assert_eq!(fake.log.borrow().last().unwrap(), "place 1 from false");
     }
 
     #[test]
