@@ -48,6 +48,19 @@ The neighbor must be visible, restored, on the same monitor, and directly above 
 
 When no window pairs (nothing above or below, or a window of another width, for example), Up and Down resize the selected window alone instead, by 5% of the work area per press: Up makes it shorter and Down taller, as in resize mode's window-alone mode (I). Pressing the other arrow puts the window back exactly where it was before each press: Down then Up returns it to its starting size and position, as long as it hasn't been moved in between. Ambiguous neighbors produce an error. If an application refuses the size, tt-pane attempts to restore both original bounds and reports the error. Successful adjustments clear saved growth and gap state.
 
+## Move one side of a window
+
+In resize mode (**Win + Shift + E**), hold **Shift** or **Ctrl** to move one edge of the selected window by 5% of the work area, the way the key points. The other edges and the neighboring windows stay where they are.
+
+| Hold | H / L or ← / → | J / K or ↓ / ↑ |
+| --- | --- | --- |
+| **Shift** | Right edge left / right | Bottom edge down / up |
+| **Ctrl** | Left edge left / right | Top edge down / up |
+
+Opposite keys take each other back: with Shift held, H then L returns the right edge to where it was. Without Shift or Ctrl, the same keys move the edge the window shares with its neighbors, so those resize too.
+
+With tiling on, moving one side of a tile takes it out of the layout, and the other tiles fill its place. Ctrl + Z puts it back.
+
 ## Undo a resize
 
 In resize mode (**Win + Shift + E**), **Ctrl + Z** undoes the last resize. Every window that resize moved goes back, so when moving a shared edge pushes a neighbor, both return to where they were. Press it again to go further back, up to 32 resizes. It doesn't matter which window is selected.
