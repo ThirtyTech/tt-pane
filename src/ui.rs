@@ -308,9 +308,9 @@ impl Settings {
                 .is_some_and(|s| s.resizing_individually());
             self.message(
                 if individual {
-                    "Resize mode, this window only: H/L narrower/wider, K/J shorter/taller · I shares edges · Esc finishes"
+                    "Resize mode, this window only: H/L narrower/wider, K/J shorter/taller · Shift shrinks, Ctrl grows one edge · I shares edges · Ctrl+Z undoes · Esc finishes"
                 } else {
-                    "Resize mode: H/J/K/L or arrows move shared edges · I sizes this window only · Esc finishes"
+                    "Resize mode: H/J/K/L or arrows move shared edges · Shift shrinks, Ctrl grows one edge · I sizes this window only · Ctrl+Z undoes · Esc finishes"
                 },
                 false,
                 cx,
@@ -991,6 +991,7 @@ impl Settings {
             .when(selected.adjusts_pair(), |el| el.child(div().text_xs().text_color(rgb(MINT)).child("Move the shared boundary by 25% of half the pair's combined height, the same distance on every press, so shrinking and expanding undo each other, with a 50/50 stop in the middle. Blue shows the neighbor. Pairing is Windows only and needs matching left and right edges; with no window to pair with, the window alone gets shorter or taller.")))
             .when(selected.focuses(), |el| el.child(div().text_xs().text_color(rgb(MINT)).child("H: left, J: down, K: up, L: right. Tap H/J/K/L to navigate background windows by default. Inside a centered group, H/L rotate continuously. Hold for 400 ms to enter covered middle windows from an edge, or exit a middle window to a background edge window. Holds are Windows only; centered groups rotate on Windows and GNOME on Wayland.")))
             .when(selected == Action::FillGap, |el| el.child(div().text_xs().text_color(rgb(MINT)).child("Example gap after shrinking the last previewed position. To fill a real gap, shrink a window, select another on the same monitor, then press Ctrl+Alt+. (period).")))
+            .when(selected == Action::UndoResize, |el| el.child(div().text_xs().text_color(rgb(MINT)).child("Puts back every window the last resize moved, neighbors included. Press it again to go further back. In resize mode, Ctrl+Z does the same without a shortcut here.")))
             .when(selected.adjusts_width(), |el| el.child(help("Width change per press is set on the Snapping tab.")))
             .when(selected == Action::Dock, |el| el.child(div().text_xs().text_color(rgb(MINT)).child("Experimental, Windows, macOS and GNOME (X11 and Wayland). Sends the focused window to the dock panel as a live preview, or takes a docked window back out. Turn the dock on and choose its edge on the Dock tab.")))
             .when(selected == Action::DockPick, |el| el.child(div().text_xs().text_color(rgb(MINT)).child("Experimental, Windows, macOS and GNOME on X11. Numbers the dock previews and brings one out: press 1–9 for that preview, or the arrows, H/J/K/L or Tab to step through them, each window coming out as you go. Shift with an arrow or H/J/K/L moves the window that's out one place along the dock; dragging a preview along the panel moves it too. Pressing this shortcut again steps to the next one. Esc, Enter, any other shortcut or 10 seconds idle ends it, leaving the current window out.")))

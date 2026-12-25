@@ -13,6 +13,8 @@ mod launcher;
 pub mod positioning;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod tiling;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod undo;
 pub use tt_pane_platform as platform;
 pub use tt_pane_platform::geometry;
 pub mod shortcuts;

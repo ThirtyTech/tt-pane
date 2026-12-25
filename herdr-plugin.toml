@@ -261,6 +261,12 @@ contexts = ["workspace"]
 command = ["./target/plugin/release/tt-pane", "apply", "extend-right", "--json"]
 
 [[actions]]
+id = "undo-resize"
+title = "Undo last resize"
+contexts = ["workspace"]
+command = ["./target/plugin/release/tt-pane", "apply", "undo-resize", "--json"]
+
+[[actions]]
 id = "dock"
 title = "Dock / undock window"
 contexts = ["workspace"]

@@ -445,6 +445,10 @@ fn apply_inner(
         .open(sidecar(&path, ".cycle.lock"))
         .context("Open positioning cycle lock")?;
     lock.lock().context("Lock positioning cycle")?;
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    if action == Action::UndoResize {
+        return crate::undo::undo(config, &path);
+    }
     if action == Action::Dock {
         ensure!(platform::dock_supported(), platform::DOCK_UNSUPPORTED);
         return crate::dock::toggle(config, &path, window);
@@ -454,16 +458,40 @@ fn apply_inner(
         crate::dock::release(&path, window)?;
     }
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    if crate::tiling::action(config, &path, action, window)? {
-        return Ok(());
+    if action.resizes() {
+        let recording = crate::undo::Recording::start(config, &path, window);
+        let moved = position(config, &path, action, window, visibility, tiling)?;
+        return recording.finish(config, &path, moved);
+    }
+    position(config, &path, action, window, visibility, tiling).map(drop)
+}
+
+/// Focus or place the window, with the cycle lock held. Returns the windows a
+/// shared edge or boundary moved, neighbors included.
+fn position(
+    config: &Config,
+    path: &Path,
+    action: Action,
+    window: Option<u64>,
+    visibility: platform::FocusVisibility,
+    tiling: bool,
+) -> Result<Vec<crate::undo::Moved>> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    if let Some(moved) = crate::tiling::action(config, path, action, window)? {
+        return Ok(moved);
     }
     // Centered groups are Windows and GNOME only; macOS focus falls through here.
     #[cfg(target_os = "macos")]
     if action.focuses() {
-        return platform::focus_window_filtered(window, action, visibility, &[]);
+        return platform::focus_window_filtered(window, action, visibility, &[])
+            .map(|()| Vec::new());
     }
     #[cfg(any(windows, target_os = "linux"))]
-    let mut group = crate::centered::Group::load(&path)?;
+    let mut group = crate::centered::Group::load(path)?;
     #[cfg(any(windows, target_os = "linux"))]
     let group_before = group.clone();
     #[cfg(any(windows, target_os = "linux"))]
@@ -472,7 +500,7 @@ fn apply_inner(
     if action.focuses() {
         // Focusing a centered member glides it into the center (experimental).
         let result = platform::with_snap_animation(config.animation.duration(), || {
-            if include_hidden
+            if visibility == platform::FocusVisibility::Hold
                 || !group.focus(
                     window,
                     action,
@@ -495,22 +523,24 @@ fn apply_inner(
             Ok(())
         });
         if group != group_before {
-            group.save(&path)?;
+            group.save(path)?;
         }
-        return result;
+        return result.map(|()| Vec::new());
     }
-    let state_path = sidecar(&path, ".cycle.json");
+    let state_path = sidecar(path, ".cycle.json");
     // With no window above or below to share a boundary with, Up/Down resize
     // the window alone: Up makes it shorter, Down taller.
+    let mut moved = Vec::new();
     let action = if action.adjusts_pair() {
         // Paired moves, newest last, so pressing back undoes each exactly.
-        let pair_path = sidecar(&path, ".pair.json");
+        let pair_path = sidecar(path, ".pair.json");
         let mut moves: Vec<platform::PairMove> = std::fs::read(&pair_path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         match platform::resize_pair(window, action == Action::ResizeUp, moves.last())? {
             Some(done) => {
+                moved = crate::undo::paired(&done);
                 if done.restored {
                     moves.pop();
                 } else {
@@ -537,7 +567,7 @@ fn apply_inner(
         {
             group.prune();
             if group != group_before {
-                group.save(&path)?;
+                group.save(path)?;
             }
         }
         // Both windows changed. Discard stale growth baselines and saved gaps.
@@ -546,7 +576,7 @@ fn apply_inner(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error).context("Reset positioning state after paired resize"),
         }
-        return Ok(());
+        return Ok(moved);
     }
     let previous: Option<Cycle> = match File::open(&state_path) {
         Ok(file) => serde_json::from_reader(file.take(64 * 1024)).ok(),
@@ -563,8 +593,8 @@ fn apply_inner(
     }
     let mut next = None;
     // Snaps stop short of the dock panel where it covers them.
-    let mut dock = if config.dock.enabled && crate::dock::Dock::exists(&path) {
-        Some(crate::dock::Dock::load(&path)?)
+    let mut dock = if config.dock.enabled && crate::dock::Dock::exists(path) {
+        Some(crate::dock::Dock::load(path)?)
     } else {
         None
     };
@@ -630,7 +660,7 @@ fn apply_inner(
         && let Some(handle) = id.rsplit(':').next().and_then(|s| s.parse().ok())
     {
         dock.remember_squeeze(handle, &id, original, actual);
-        dock.save(&path)?;
+        dock.save(path)?;
     }
     if let Some(mut cycle) = next {
         cycle.record_result(previous.as_ref(), actual);
@@ -658,16 +688,16 @@ fn apply_inner(
                 group.refresh(config.center_layout)
             };
             if group != group_before {
-                group.save(&path)?;
+                group.save(path)?;
             }
             result?;
         }
     }
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     if tiling {
-        crate::tiling::settle(config, &path)?;
+        crate::tiling::settle(config, path)?;
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 #[cfg(test)]

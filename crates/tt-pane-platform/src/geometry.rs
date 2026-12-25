@@ -150,6 +150,8 @@ pub enum Action {
     ExtendBottom,
     ExtendLeft,
     ExtendRight,
+    /// Put back every window the last resize moved.
+    UndoResize,
     /// Move the window into the dock panel, or take a docked one back out.
     Dock,
     /// A shortcut-only mode: digits, arrows or H/J/K/L bring docked windows out.
@@ -171,7 +173,7 @@ impl Action {
         Self::Maximize,
     ];
 
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 46] = [
         Self::Left,
         Self::Right,
         Self::Top,
@@ -215,6 +217,7 @@ impl Action {
         Self::ExtendBottom,
         Self::ExtendLeft,
         Self::ExtendRight,
+        Self::UndoResize,
         Self::Dock,
         Self::DockPick,
     ];
@@ -270,6 +273,13 @@ impl Action {
                 | Self::ExtendLeft
                 | Self::ExtendRight
         )
+    }
+
+    /// Resizes that `UndoResize` can take back: everything resize mode's keys do.
+    pub fn resizes(self) -> bool {
+        self.sizes_alone()
+            || self.adjusts_pair()
+            || matches!(self, Self::ResizeLeft | Self::ResizeRight)
     }
 
     /// Resize one window by 5% of the work area. The edge nearer the screen edge
@@ -411,6 +421,7 @@ impl Action {
             | Self::ExtendBottom
             | Self::ExtendLeft
             | Self::ExtendRight
+            | Self::UndoResize
             | Self::Dock
             | Self::DockPick => None,
         }
@@ -460,6 +471,7 @@ impl Action {
             Self::ExtendBottom => "extend-bottom",
             Self::ExtendLeft => "extend-left",
             Self::ExtendRight => "extend-right",
+            Self::UndoResize => "undo-resize",
             Self::Dock => "dock",
             Self::DockPick => "dock-pick",
 
@@ -511,6 +523,7 @@ impl Action {
             Self::ExtendBottom => "Push bottom edge down",
             Self::ExtendLeft => "Push left edge left",
             Self::ExtendRight => "Push right edge right",
+            Self::UndoResize => "Undo last resize",
             Self::Dock => "Dock / undock window",
             Self::DockPick => "Pick a docked window",
 
@@ -555,6 +568,7 @@ impl Action {
             | Self::ExtendBottom
             | Self::ExtendLeft
             | Self::ExtendRight
+            | Self::UndoResize
             | Self::Dock
             | Self::DockPick => return current,
             Self::ShrinkWidth | Self::ExpandWidth => {

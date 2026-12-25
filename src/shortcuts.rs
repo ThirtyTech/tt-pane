@@ -140,22 +140,23 @@ fn resize_keys() -> Vec<(HotKey, Option<Action>)> {
     ]
     .into_iter()
     .map(|(code, action)| (HotKey::new(None, code), action))
-    // Shift pulls in the window's edge on that side, leaving a gap.
+    // Shift shrinks the window, leaving a gap: H and L toward the side pressed,
+    // so the opposite edge comes in, and J and K by the edge on that side.
     .chain(
         [
-            (Code::KeyH, Action::TrimLeft),
-            (Code::ArrowLeft, Action::TrimLeft),
+            (Code::KeyH, Action::TrimRight),
+            (Code::ArrowLeft, Action::TrimRight),
             (Code::KeyJ, Action::TrimBottom),
             (Code::ArrowDown, Action::TrimBottom),
             (Code::KeyK, Action::TrimTop),
             (Code::ArrowUp, Action::TrimTop),
-            (Code::KeyL, Action::TrimRight),
-            (Code::ArrowRight, Action::TrimRight),
+            (Code::KeyL, Action::TrimLeft),
+            (Code::ArrowRight, Action::TrimLeft),
         ]
         .into_iter()
         .map(|(code, action)| (HotKey::new(Some(Modifiers::SHIFT), code), Some(action))),
     )
-    // Ctrl pushes that edge out instead, undoing Shift.
+    // Ctrl pushes out the edge on that side.
     .chain(
         [
             (Code::KeyH, Action::ExtendLeft),
@@ -170,6 +171,11 @@ fn resize_keys() -> Vec<(HotKey, Option<Action>)> {
         .into_iter()
         .map(|(code, action)| (HotKey::new(Some(Modifiers::CONTROL), code), Some(action))),
     )
+    // Grabbed only while the mode lasts, so apps keep their own Ctrl+Z.
+    .chain([(
+        HotKey::new(Some(Modifiers::CONTROL), Code::KeyZ),
+        Some(Action::UndoResize),
+    )])
     .collect()
 }
 
@@ -788,13 +794,15 @@ mod tests {
                 None
             );
         }
-        // Shift pulls in the window's edge on that side, in either mode.
+        // Shift shrinks the window, H and L toward the side pressed, in either mode.
         let shift = |code| HotKey::new(Some(Modifiers::SHIFT), code).id();
         let trims = [
-            (Code::KeyH, Action::TrimLeft),
+            (Code::KeyH, Action::TrimRight),
+            (Code::ArrowLeft, Action::TrimRight),
             (Code::KeyJ, Action::TrimBottom),
             (Code::KeyK, Action::TrimTop),
-            (Code::KeyL, Action::TrimRight),
+            (Code::KeyL, Action::TrimLeft),
+            (Code::ArrowRight, Action::TrimLeft),
             (Code::ArrowDown, Action::TrimBottom),
         ];
         for (code, action) in trims {
@@ -809,6 +817,8 @@ mod tests {
             (Code::KeyK, Action::ExtendTop),
             (Code::KeyL, Action::ExtendRight),
             (Code::ArrowUp, Action::ExtendTop),
+            // And Ctrl+Z takes back the last resize.
+            (Code::KeyZ, Action::UndoResize),
         ];
         for (code, action) in extensions {
             let step = shortcuts.event(ctrl(code), HotKeyState::Pressed, start);
@@ -838,6 +848,11 @@ mod tests {
         assert!(!shortcuts.resizing_individually());
         shortcuts.event(id(Code::Escape), HotKeyState::Pressed, start);
         assert!(!shortcuts.resizing());
+        // Ctrl+Z belongs to the focused app again.
+        assert_eq!(
+            shortcuts.event(ctrl(Code::KeyZ), HotKeyState::Pressed, start),
+            None
+        );
         // Pressing the shortcut again, another shortcut, or idling also ends it.
         shortcuts.event(toggle, HotKeyState::Pressed, start);
         shortcuts.event(toggle, HotKeyState::Pressed, start);

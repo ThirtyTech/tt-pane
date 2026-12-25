@@ -5,6 +5,7 @@ use crate::{
     geometry::{Action, Rect},
     platform,
     positioning::{near, sidecar},
+    undo::Moved,
 };
 use anyhow::{Context, Result, ensure};
 use platform::tiling::Dwindle;
@@ -45,6 +46,30 @@ impl Group {
         gaps: crate::geometry::SnapGaps,
     ) -> Result<Vec<(u64, Rect)>, platform::tiling::LayoutError> {
         tree.layout_in(self.region(), self.area, gaps)
+    }
+
+    fn same_place(&self, other: &Self) -> bool {
+        self.workspace == other.workspace && self.area == other.area
+    }
+
+    /// The same windows in the same tiles. Compares where the tiles land, as
+    /// split ratios can lose their last digit on the way through JSON.
+    fn arranged_like(&self, other: &Self) -> bool {
+        let tiles = |group: &Self| {
+            let none = crate::geometry::SnapGaps { inner: 0, outer: 0 };
+            group.tree.layout(group.area, none).ok()
+        };
+        let (Some(a), Some(b)) = (tiles(self), tiles(other)) else {
+            return false;
+        };
+        a.len() == b.len()
+            && a.iter()
+                .zip(&b)
+                .all(|((a, at), (b, to))| a == b && near(*at, *to))
+            && self
+                .members
+                .iter()
+                .all(|m| other.members.iter().any(|o| o.id == m.id))
     }
 }
 
@@ -621,15 +646,16 @@ pub fn saved_settings(config: &Config, path: &Path) -> Result<()> {
     state.save(&path)
 }
 
-/// Called with the cycle lock already held. Returns true when fully handled.
+/// Called with the cycle lock already held. Returns None when not
+/// handled, else the windows that moving a shared edge moved.
 pub(crate) fn action(
     config: &Config,
     path: &Path,
     action: Action,
     handle: Option<u64>,
-) -> Result<bool> {
+) -> Result<Option<Vec<Moved>>> {
     if !config.tiling.enabled && !action.is_tiling() && !sidecar(path, ".tiling.json").exists() {
-        return Ok(false);
+        return Ok(None);
     }
     // Sessions without a backend (other Wayland compositors, X11 without a display) keep ordinary snaps.
     if !platform::tiling_supported() {
@@ -637,7 +663,7 @@ pub(crate) fn action(
             !action.is_tiling(),
             "Automatic tiling on Linux supports GNOME on Wayland and X11 sessions only"
         );
-        return Ok(false);
+        return Ok(None);
     }
     let mut state = State::load(path)?;
     state.configure(&config.tiling);
@@ -647,7 +673,7 @@ pub(crate) fn action(
         state.save(path)?;
         // The next tray tick enrolls existing windows; CLI also reconciles now.
         if !state.active {
-            return Ok(true);
+            return Ok(Some(Vec::new()));
         }
     } else if !state.active {
         // Without tiling, swaps still trade places with the nearest window and
@@ -663,19 +689,21 @@ pub(crate) fn action(
                 .or_else(platform::foreground_handle)
                 .context("Select a window first")?;
             if free {
-                move_shared_edge(
+                return move_shared_edge(
                     &desktop,
                     handle,
                     action == Action::ResizeRight,
                     platform::move_tiling_window,
-                )?;
-            } else if let Some(direction) = swap_direction(action) {
+                )
+                .map(Some);
+            }
+            if let Some(direction) = swap_direction(action) {
                 swap_windows(&desktop, handle, direction, platform::move_tiling_window)?;
             }
-            return Ok(true);
+            return Ok(Some(Vec::new()));
         }
         ensure!(!action.is_tiling(), "Enable experimental tiling first");
-        return Ok(false);
+        return Ok(None);
     }
     let desktop = platform::tiling_desktop()?;
     ensure!(
@@ -697,7 +725,7 @@ pub(crate) fn action(
     state.save(path)?;
     result?;
     if action == Action::ToggleTiling {
-        return Ok(true);
+        return Ok(Some(Vec::new()));
     }
     let Some(live) = desktop
         .windows
@@ -708,7 +736,7 @@ pub(crate) fn action(
             !action.is_tiling(),
             "Select an eligible restored application window"
         );
-        return Ok(false);
+        return Ok(None);
     };
     let handle = live.snapshot.handle;
     // A half or quarter snap floats the window, tiled or not, and keeps the space
@@ -718,7 +746,7 @@ pub(crate) fn action(
         state.float(&live.workspace, &live.snapshot.id);
         state.mark_snapped(&live.snapshot.id, true);
         state.save(path)?;
-        return Ok(false);
+        return Ok(None);
     }
     let group_index = state.groups.iter().position(|g| {
         g.workspace == live.workspace && g.area == live.snapshot.area && g.tree.contains(handle)
@@ -759,11 +787,11 @@ pub(crate) fn action(
                 platform::focus_snapshot(&snapshot)?;
                 group.focused = Some(next);
                 state.save(path)?;
-                return Ok(true);
+                return Ok(Some(Vec::new()));
             }
             Control::Pass => {
                 state.save(path)?;
-                return Ok(false);
+                return Ok(None);
             }
             Control::Float => {
                 state.float(&live.workspace, &live.snapshot.id);
@@ -777,7 +805,7 @@ pub(crate) fn action(
                 );
                 state.save(path)?;
                 result?;
-                return Ok(false);
+                return Ok(None);
             }
             Control::Reflow => {
                 let desktop = platform::tiling_desktop()?;
@@ -792,12 +820,12 @@ pub(crate) fn action(
                 );
                 state.save(path)?;
                 result?;
-                return Ok(true);
+                return Ok(Some(Vec::new()));
             }
         }
     } else {
         ensure!(!action.is_tiling(), "Select a tiled window first");
-        return Ok(false);
+        return Ok(None);
     }
     // Fresh observations avoid treating our just-completed moves as manual moves.
     let desktop = platform::tiling_desktop()?;
@@ -810,7 +838,156 @@ pub(crate) fn action(
     );
     state.save(path)?;
     result?;
-    Ok(true)
+    Ok(Some(Vec::new()))
+}
+
+/// How tiles are arranged at one moment, to compare around a resize.
+pub(crate) struct Arrangement(Vec<Group>);
+
+/// One monitor's tiles before and after a resize that changed their layout, so
+/// undoing it can put the split back, and a tile it floated back in its place.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct TileChange {
+    before: Group,
+    after: Option<Group>,
+}
+
+impl Arrangement {
+    /// As last saved, with the cycle lock held. None while tiling is off.
+    pub(crate) fn read(config: &Config, path: &Path) -> Option<Self> {
+        if !platform::tiling_supported()
+            || !config.tiling.enabled && !sidecar(path, ".tiling.json").exists()
+        {
+            return None;
+        }
+        let mut state = State::load(path).ok()?;
+        state.configure(&config.tiling);
+        state.active.then_some(Self(state.groups))
+    }
+
+    pub(crate) fn handles(&self) -> impl Iterator<Item = u64> {
+        self.0.iter().flat_map(|g| &g.members).map(|m| m.handle)
+    }
+
+    pub(crate) fn contains(&self, handle: u64) -> bool {
+        self.0.iter().any(|g| g.tree.contains(handle))
+    }
+
+    pub(crate) fn changes(&self, after: &Self) -> Vec<TileChange> {
+        self.0
+            .iter()
+            .filter_map(|before| {
+                let after = after.0.iter().find(|g| g.same_place(before));
+                (!after.is_some_and(|after| after.arranged_like(before))).then(|| TileChange {
+                    before: before.clone(),
+                    after: after.cloned(),
+                })
+            })
+            .collect()
+    }
+}
+
+impl TileChange {
+    /// Whether undoing this puts the window in a tile.
+    pub(crate) fn tiles(&self, handle: u64) -> bool {
+        self.before.tree.contains(handle)
+    }
+}
+
+/// Undo a resize's tile changes and lay the tiles out again, with the cycle
+/// lock held. Without changes this only refits the tiles around windows that
+/// were just moved back.
+pub(crate) fn undo_resize(config: &Config, path: &Path, changes: &[TileChange]) -> Result<()> {
+    let mut state = State::load(path)?;
+    state.configure(&config.tiling);
+    let before = state.clone();
+    let desktop = platform::tiling_desktop()?;
+    let mut centers = crate::centered::Group::load(path)?;
+    centers.prune();
+    let result = restore(
+        &mut state,
+        changes,
+        config,
+        &desktop,
+        platform::foreground_handle(),
+        &centers.handles(),
+        platform::move_tiling_window,
+    );
+    if state != before {
+        state.save(path)?;
+    }
+    result
+}
+
+/// Put back the trees from before a resize. If the tiles changed since, or a
+/// window refuses its old tile, everything stays as it is now.
+fn restore(
+    state: &mut State,
+    changes: &[TileChange],
+    config: &Config,
+    desktop: &platform::TilingDesktop,
+    focused: Option<u64>,
+    centered: &[u64],
+    mut move_window: impl FnMut(&platform::TilingWindow, Rect) -> Result<Rect>,
+) -> Result<()> {
+    const CHANGED: &str = "The tiles changed since that resize, so it can't be undone";
+    let mut next = state.clone();
+    for TileChange { before, after } in changes {
+        let index = next.groups.iter().position(|g| g.same_place(before));
+        ensure!(
+            match (index, after) {
+                (Some(index), Some(after)) => next.groups[index].arranged_like(after),
+                (None, None) => true,
+                _ => false,
+            },
+            CHANGED
+        );
+        let mut group = before.clone();
+        for member in &mut group.members {
+            // Tiles count as moved by hand when they aren't where they were
+            // last seen, so start from where each window is now.
+            member.last = desktop
+                .windows
+                .iter()
+                .find(|w| {
+                    w.snapshot.id == member.id
+                        && w.workspace == before.workspace
+                        && w.snapshot.area == before.area
+                })
+                .context(CHANGED)?
+                .snapshot
+                .bounds;
+        }
+        next.floating
+            .retain(|f| !group.members.iter().any(|m| m.id == f.id));
+        match index {
+            Some(index) => next.groups[index] = group,
+            None => next.groups.push(group),
+        }
+    }
+    let mut moved: Vec<(platform::TilingWindow, Rect)> = Vec::new();
+    let result = next.reconcile(config, desktop, focused, centered, |w, target| {
+        let actual = move_window(w, target)?;
+        let mut now = w.clone();
+        now.snapshot.bounds = actual;
+        match moved
+            .iter_mut()
+            .find(|(m, _)| m.snapshot.handle == w.snapshot.handle)
+        {
+            Some((seen, _)) => *seen = now,
+            None => moved.push((now, w.snapshot.bounds)),
+        }
+        Ok(actual)
+    });
+    match result {
+        Ok(()) => *state = next,
+        Err(_) => {
+            for (window, original) in moved.iter().rev() {
+                let _ = move_window(window, *original);
+            }
+        }
+    }
+    result
 }
 
 /// Half and quarter snaps: the window floats and keeps the space it lands in.
@@ -937,8 +1114,8 @@ fn move_shared_edge(
     desktop: &platform::TilingDesktop,
     handle: u64,
     right: bool,
-    mut move_window: impl FnMut(&platform::TilingWindow, Rect) -> Result<Rect>,
-) -> Result<()> {
+    move_window: impl FnMut(&platform::TilingWindow, Rect) -> Result<Rect>,
+) -> Result<Vec<Moved>> {
     // Edges count as shared within this many pixels, which covers gaps.
     const SLACK: i32 = 8;
     const MAX_GAP: i32 = 64;
@@ -1029,12 +1206,12 @@ fn move_shared_edge(
             if right { delta > 0 } else { delta < 0 },
             "Neighboring window can't get any smaller"
         );
-        let mut plan: Vec<_> = before
+        let plan: Vec<_> = before
             .iter()
             .map(|w| {
                 let r = w.snapshot.bounds;
                 (
-                    *w,
+                    (*w).clone(),
                     Rect {
                         width: r.width + delta,
                         ..r
@@ -1044,7 +1221,7 @@ fn move_shared_edge(
             .chain(after.iter().map(|w| {
                 let r = w.snapshot.bounds;
                 (
-                    *w,
+                    (*w).clone(),
                     Rect {
                         x: r.x + delta,
                         width: r.width - delta,
@@ -1053,28 +1230,16 @@ fn move_shared_edge(
                 )
             }))
             .collect();
-        // Shrink first so windows never overlap mid-move.
-        plan.sort_by_key(|(w, target)| target.width > w.snapshot.bounds.width);
-        let mut moved = Vec::new();
-        for &(window, target) in &plan {
-            let result = move_window(window, target);
-            let failed = match &result {
-                Ok(actual) => !fits(window, *actual, target),
-                Err(_) => true,
-            };
-            if let Ok(actual) = result {
-                moved.push((window, actual));
-            }
-            if failed {
-                for (window, actual) in moved.into_iter().rev() {
-                    let mut back = window.clone();
-                    back.snapshot.bounds = actual;
-                    let _ = move_window(&back, window.snapshot.bounds);
-                }
-                anyhow::bail!("A window refused that size, so nothing moved");
-            }
-        }
-        return Ok(());
+        let moved = crate::undo::move_together(plan, |w| &mut w.snapshot, move_window, fits)?;
+        return Ok(moved
+            .into_iter()
+            .map(|(window, before)| Moved {
+                handle: window.snapshot.handle,
+                id: window.snapshot.id,
+                before,
+                after: window.snapshot.bounds,
+            })
+            .collect());
     }
     anyhow::bail!("No neighboring window shares an edge with this one")
 }
@@ -1241,8 +1406,16 @@ mod tests {
                 moves.push((w.snapshot.handle, r.x, r.width));
                 Ok(r)
             });
-            result.map(|()| {
+            result.map(|moved| {
                 moves.sort();
+                // What undo gets: every window along the edge.
+                let mut reported: Vec<_> = moved
+                    .iter()
+                    .map(|m| (m.handle, m.after.x, m.after.width))
+                    .collect();
+                reported.sort();
+                assert_eq!(reported, moves);
+                assert!(moved.iter().all(|m| m.before != m.after));
                 moves
             })
         };
@@ -1675,6 +1848,101 @@ mod tests {
         }
     }
 
+    /// Undo against a fake desktop, which refuses stale snapshots as native movers do.
+    fn undo(
+        state: &mut State,
+        desktop: &mut platform::TilingDesktop,
+        config: &Config,
+        changes: &[TileChange],
+        refuse: impl Fn(u64, Rect) -> bool,
+    ) -> Result<()> {
+        let seen = self::desktop(desktop.windows.clone());
+        let mover = |w: &platform::TilingWindow, target: Rect| {
+            let live = desktop
+                .windows
+                .iter_mut()
+                .find(|l| l.snapshot.handle == w.snapshot.handle)
+                .unwrap();
+            ensure!(live.snapshot.bounds == w.snapshot.bounds, "stale snapshot");
+            ensure!(!refuse(w.snapshot.handle, target), "refused");
+            live.snapshot.bounds = target;
+            Ok(target)
+        };
+        restore(state, changes, config, &seen, Some(1), &[], mover)
+    }
+
+    fn all_bounds(desktop: &platform::TilingDesktop) -> Vec<Rect> {
+        desktop.windows.iter().map(|w| w.snapshot.bounds).collect()
+    }
+
+    #[test]
+    fn undoing_a_tile_resize_restores_the_split_and_every_tile() {
+        let mut state = State::default();
+        let config = config();
+        let mut desktop = desktop(vec![window(1), window(2), window(3)]);
+        tick(&mut state, &mut desktop, &config, Some(1), &[]);
+        let start = (state.groups.clone(), all_bounds(&desktop));
+        let resize = |state: &mut State, desktop: &mut platform::TilingDesktop| {
+            let before = Arrangement(state.groups.clone());
+            control(&mut state.groups[0], &config, Action::ResizeRight, 1).unwrap();
+            tick(state, desktop, &config, Some(1), &[]);
+            // As it comes back from the saved undo stack.
+            let changes = before.changes(&Arrangement(state.groups.clone()));
+            let changes: Vec<TileChange> =
+                serde_json::from_slice(&serde_json::to_vec(&changes).unwrap()).unwrap();
+            assert_eq!(changes.len(), 1);
+            changes
+        };
+        let changes = resize(&mut state, &mut desktop);
+        assert_ne!(all_bounds(&desktop), start.1);
+        undo(&mut state, &mut desktop, &config, &changes, |_, _| false).unwrap();
+        assert_eq!(all_bounds(&desktop), start.1);
+        assert!(state.groups[0].arranged_like(&start.0[0]));
+        // Nothing left to correct on the next poll.
+        assert_eq!(tick(&mut state, &mut desktop, &config, Some(1), &[]), 0);
+        assert!(state.floating.is_empty());
+        // A window that refuses leaves both the layout and the windows as they are.
+        let changes = resize(&mut state, &mut desktop);
+        let resized = (state.clone(), all_bounds(&desktop));
+        let result = undo(&mut state, &mut desktop, &config, &changes, |id, r| {
+            id != 1 && r != resized.1[id as usize - 1]
+        });
+        assert!(result.is_err());
+        assert_eq!((state.clone(), all_bounds(&desktop)), resized);
+        // So do tiles that were rearranged since.
+        state.groups[0].tree.swap(1, 2).unwrap();
+        tick(&mut state, &mut desktop, &config, Some(1), &[]);
+        let swapped = (state.clone(), all_bounds(&desktop));
+        assert!(undo(&mut state, &mut desktop, &config, &changes, |_, _| false).is_err());
+        assert_eq!((state, all_bounds(&desktop)), swapped);
+    }
+
+    #[test]
+    fn undoing_a_trim_puts_the_floated_window_back_in_its_tile() {
+        // With a neighbor, and as the only tile.
+        for windows in [vec![window(1), window(2)], vec![window(1)]] {
+            let mut state = State::default();
+            let config = config();
+            let mut desktop = desktop(windows);
+            tick(&mut state, &mut desktop, &config, Some(1), &[]);
+            let start = all_bounds(&desktop);
+            let before = Arrangement(state.groups.clone());
+            // What `Control::Float` does, then the trim itself.
+            state.float("desktop-a", "test:1");
+            tick(&mut state, &mut desktop, &config, Some(1), &[]);
+            desktop.windows[0].snapshot.bounds =
+                Action::TrimRight.sized_alone(AREA, desktop.windows[0].snapshot.bounds);
+            tick(&mut state, &mut desktop, &config, Some(1), &[]);
+            assert_ne!(all_bounds(&desktop), start);
+            let changes = before.changes(&Arrangement(state.groups.clone()));
+            assert!(changes[0].tiles(1));
+            undo(&mut state, &mut desktop, &config, &changes, |_, _| false).unwrap();
+            assert_eq!(all_bounds(&desktop), start);
+            assert!(state.floating.is_empty());
+            assert_eq!(tick(&mut state, &mut desktop, &config, Some(1), &[]), 0);
+        }
+    }
+
     #[test]
     fn snapped_windows_take_their_space_out_of_the_layout() {
         let rect = |x, y, width, height| Rect {
@@ -1893,7 +2161,11 @@ mod tests {
             let path = dir.path().join("config.toml");
             let error = action(&config(), &path, Action::ToggleTiling, None).unwrap_err();
             assert!(error.to_string().contains("X11 sessions only"));
-            assert!(!action(&config(), &path, Action::Left, None).unwrap());
+            assert!(
+                action(&config(), &path, Action::Left, None)
+                    .unwrap()
+                    .is_none()
+            );
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -1919,7 +2191,11 @@ mod tests {
         let config = config();
         state.configure(&config.tiling);
         state.save(&path).unwrap();
-        assert!(action(&config, &path, Action::ToggleTiling, Some(0)).unwrap());
+        assert!(
+            action(&config, &path, Action::ToggleTiling, Some(0))
+                .unwrap()
+                .is_some()
+        );
         assert!(!State::load(&path).unwrap().active);
     }
 
