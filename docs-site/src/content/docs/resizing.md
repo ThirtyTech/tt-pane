@@ -47,3 +47,14 @@ There is a **50/50 stop** when approaching or crossing equal heights; another pr
 The neighbor must be visible, restored, on the same monitor, and directly above or below the selected window. Its left and right edges may each be a few pixels off, and the two may overlap by a few pixels, as DPI rounding and app frames leave them: up to the inner gap, and at least 4 pixels. The space between them can be up to twice the inner gap, and at least 16 pixels. With neighbors on both sides, the arrow chooses the side; with one neighbor, both arrows adjust that pair.
 
 When no window pairs (nothing above or below, or a window of another width, for example), Up and Down resize the selected window alone instead, by 5% of the work area per press: Up makes it shorter and Down taller, as in resize mode's window-alone mode (I). Pressing the other arrow puts the window back exactly where it was before each press: Down then Up returns it to its starting size and position, as long as it hasn't been moved in between. Ambiguous neighbors produce an error. If an application refuses the size, tt-pane attempts to restore both original bounds and reports the error. Successful adjustments clear saved growth and gap state.
+
+## Undo a resize
+
+In resize mode (**Win + Shift + E**), **Ctrl + Z** undoes the last resize. Every window that resize moved goes back, so when moving a shared edge pushes a neighbor, both return to where they were. Press it again to go further back, up to 32 resizes. It doesn't matter which window is selected.
+
+- **What it undoes:** everything the resize mode keys do, and the same moves from other shortcuts, such as **Ctrl + Alt + ↑ / ↓**, or from `tt-pane apply`. Snaps and **Ctrl + Alt + - / =** aren't included.
+- **Tiles:** the split goes back to its earlier position, and a tile that Shift or Ctrl took out of the layout returns to its place.
+- **If a window was moved since:** nothing moves and tt-pane says why. The next press goes on to the resize before it. Closed and minimized windows are skipped.
+- **Maximized windows:** resizing one restores it first, and undo doesn't maximize it again.
+
+Ctrl + Z is only taken while resize mode is on, so your apps keep their own undo the rest of the time. To undo without entering the mode, assign a shortcut to **Undo last resize** in Settings, or run `tt-pane apply undo-resize`.
