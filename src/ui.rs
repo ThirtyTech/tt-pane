@@ -308,9 +308,9 @@ impl Settings {
                 .is_some_and(|s| s.resizing_individually());
             self.message(
                 if individual {
-                    "Resize mode, this window only: H/L narrower/wider, K/J shorter/taller · Shift shrinks, Ctrl grows one edge · I shares edges · Ctrl+Z undoes · Esc finishes"
+                    "Resize mode, this window only: H/L narrower/wider, K/J shorter/taller · Shift moves the right/bottom edge, Ctrl the left/top · I shares edges · Ctrl+Z undoes · Esc finishes"
                 } else {
-                    "Resize mode: H/J/K/L or arrows move shared edges · Shift shrinks, Ctrl grows one edge · I sizes this window only · Ctrl+Z undoes · Esc finishes"
+                    "Resize mode: H/J/K/L or arrows move shared edges · Shift moves the right/bottom edge, Ctrl the left/top · I sizes this window only · Ctrl+Z undoes · Esc finishes"
                 },
                 false,
                 cx,

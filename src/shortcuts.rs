@@ -140,33 +140,33 @@ fn resize_keys() -> Vec<(HotKey, Option<Action>)> {
     ]
     .into_iter()
     .map(|(code, action)| (HotKey::new(None, code), action))
-    // Shift shrinks the window, leaving a gap: H and L toward the side pressed,
-    // so the opposite edge comes in, and J and K by the edge on that side.
+    // Shift moves the right or bottom edge of the window alone, the way the key
+    // points, so opposite keys take each other back.
     .chain(
         [
             (Code::KeyH, Action::TrimRight),
             (Code::ArrowLeft, Action::TrimRight),
-            (Code::KeyJ, Action::TrimBottom),
-            (Code::ArrowDown, Action::TrimBottom),
-            (Code::KeyK, Action::TrimTop),
-            (Code::ArrowUp, Action::TrimTop),
-            (Code::KeyL, Action::TrimLeft),
-            (Code::ArrowRight, Action::TrimLeft),
+            (Code::KeyJ, Action::ExtendBottom),
+            (Code::ArrowDown, Action::ExtendBottom),
+            (Code::KeyK, Action::TrimBottom),
+            (Code::ArrowUp, Action::TrimBottom),
+            (Code::KeyL, Action::ExtendRight),
+            (Code::ArrowRight, Action::ExtendRight),
         ]
         .into_iter()
         .map(|(code, action)| (HotKey::new(Some(Modifiers::SHIFT), code), Some(action))),
     )
-    // Ctrl pushes out the edge on that side.
+    // Ctrl moves the left or top edge the same way.
     .chain(
         [
             (Code::KeyH, Action::ExtendLeft),
             (Code::ArrowLeft, Action::ExtendLeft),
-            (Code::KeyJ, Action::ExtendBottom),
-            (Code::ArrowDown, Action::ExtendBottom),
+            (Code::KeyJ, Action::TrimTop),
+            (Code::ArrowDown, Action::TrimTop),
             (Code::KeyK, Action::ExtendTop),
             (Code::ArrowUp, Action::ExtendTop),
-            (Code::KeyL, Action::ExtendRight),
-            (Code::ArrowRight, Action::ExtendRight),
+            (Code::KeyL, Action::TrimLeft),
+            (Code::ArrowRight, Action::TrimLeft),
         ]
         .into_iter()
         .map(|(code, action)| (HotKey::new(Some(Modifiers::CONTROL), code), Some(action))),
@@ -794,44 +794,48 @@ mod tests {
                 None
             );
         }
-        // Shift shrinks the window, H and L toward the side pressed, in either mode.
+        // Shift moves only the right or bottom edge, the way the key points.
         let shift = |code| HotKey::new(Some(Modifiers::SHIFT), code).id();
-        let trims = [
+        let right_and_bottom = [
             (Code::KeyH, Action::TrimRight),
             (Code::ArrowLeft, Action::TrimRight),
-            (Code::KeyJ, Action::TrimBottom),
-            (Code::KeyK, Action::TrimTop),
-            (Code::KeyL, Action::TrimLeft),
-            (Code::ArrowRight, Action::TrimLeft),
-            (Code::ArrowDown, Action::TrimBottom),
+            (Code::KeyJ, Action::ExtendBottom),
+            (Code::ArrowDown, Action::ExtendBottom),
+            (Code::KeyK, Action::TrimBottom),
+            (Code::ArrowUp, Action::TrimBottom),
+            (Code::KeyL, Action::ExtendRight),
+            (Code::ArrowRight, Action::ExtendRight),
         ];
-        for (code, action) in trims {
+        for (code, action) in right_and_bottom {
             let step = shortcuts.event(shift(code), HotKeyState::Pressed, start);
             assert_eq!(step.unwrap().action, action);
         }
-        // Ctrl pushes it out.
+        // Ctrl moves only the left or top edge.
         let ctrl = |code| HotKey::new(Some(Modifiers::CONTROL), code).id();
-        let extensions = [
+        let left_and_top = [
             (Code::KeyH, Action::ExtendLeft),
-            (Code::KeyJ, Action::ExtendBottom),
+            (Code::ArrowLeft, Action::ExtendLeft),
+            (Code::KeyJ, Action::TrimTop),
+            (Code::ArrowDown, Action::TrimTop),
             (Code::KeyK, Action::ExtendTop),
-            (Code::KeyL, Action::ExtendRight),
             (Code::ArrowUp, Action::ExtendTop),
+            (Code::KeyL, Action::TrimLeft),
+            (Code::ArrowRight, Action::TrimLeft),
             // And Ctrl+Z takes back the last resize.
             (Code::KeyZ, Action::UndoResize),
         ];
-        for (code, action) in extensions {
+        for (code, action) in left_and_top {
             let step = shortcuts.event(ctrl(code), HotKeyState::Pressed, start);
             assert_eq!(step.unwrap().action, action);
         }
         // I switches to sizing the window alone, and back.
         shortcuts.event(id(Code::KeyI), HotKeyState::Pressed, start);
         assert!(shortcuts.resizing_individually());
-        for (code, action) in trims {
+        for (code, action) in right_and_bottom {
             let step = shortcuts.event(shift(code), HotKeyState::Pressed, start);
             assert_eq!(step.unwrap().action, action);
         }
-        for (code, action) in extensions {
+        for (code, action) in left_and_top {
             let step = shortcuts.event(ctrl(code), HotKeyState::Pressed, start);
             assert_eq!(step.unwrap().action, action);
         }
