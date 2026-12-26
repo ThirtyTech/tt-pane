@@ -173,3 +173,24 @@ fn focus_errors_leave_saved_placement_state_untouched() {
     }
     assert!(!dir.path().join("config.toml.cycle.lock").exists());
 }
+
+/// Covers each corner of the primary monitor with its own windows for a few
+/// seconds, so it only runs when asked: `cargo test --test commands -- --ignored`.
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "shows windows on the desktop"]
+fn corner_snaps_fill_beside_a_shown_window() {
+    for animated in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut config = tt_pane::config::Config::default();
+        config.focus.glow_enabled = false;
+        config.animation.enabled = animated;
+        config.save(&path).unwrap();
+        tt_pane_platform::test_support::corner_snaps_fill_beside_a_shown_window(
+            env!("CARGO_BIN_EXE_tt-pane"),
+            path.to_str().unwrap(),
+            config.gaps,
+        );
+    }
+}

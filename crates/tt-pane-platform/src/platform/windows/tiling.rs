@@ -1,6 +1,6 @@
 //! Conservative enumeration for automatic tiling; never restores windows.
 use super::*;
-use crate::platform::{TilingDesktop, TilingWindow};
+use crate::platform::{StackedWindow, TilingDesktop, TilingWindow};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, LPARAM, RPC_E_CHANGED_MODE},
@@ -45,15 +45,66 @@ fn manager() -> Result<IVirtualDesktopManager> {
     Ok(unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL) }?)
 }
 
+unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> BOOL {
+    // SAFETY: EnumWindows synchronously borrows this live exclusive Vec.
+    unsafe { &mut *(data.0 as *mut Vec<HWND>) }.push(window);
+    BOOL(1)
+}
+
+pub fn stacked_windows() -> Result<Vec<StackedWindow>> {
+    let _dpi = DpiContext::enter();
+    let mut handles = Vec::<HWND>::new();
+    let mut result = Vec::new();
+    // SAFETY: EnumWindows fills the live Vec synchronously. The other calls take
+    // opaque handles, which Win32 validates, and correctly sized live buffers.
+    unsafe {
+        // EnumWindows visits topmost windows first.
+        EnumWindows(Some(collect), LPARAM(&mut handles as *mut _ as isize))?;
+        for window in handles {
+            // Click-through windows are overlays, often as large as the screen.
+            let overlay = WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0;
+            if window == GetShellWindow()
+                || !IsWindowVisible(window).as_bool()
+                || IsIconic(window).as_bool()
+                || GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & overlay != 0
+                || glow::is_glow(window)
+                || dock::is_docked(window)
+            {
+                continue;
+            }
+            let mut cloaked = 0u32;
+            if DwmGetWindowAttribute(
+                window,
+                windows::Win32::Graphics::Dwm::DWMWA_CLOAKED,
+                &mut cloaked as *mut _ as *mut _,
+                std::mem::size_of::<u32>() as u32,
+            )
+            .is_ok()
+                && cloaked != 0
+            {
+                continue;
+            }
+            let Ok((_, bounds)) = read_bounds(window) else {
+                continue;
+            };
+            let handle = window.0 as usize as u64;
+            let Some(id) = window_identity(handle) else {
+                continue;
+            };
+            result.push(StackedWindow {
+                handle,
+                id,
+                bounds: from_rect(bounds),
+            });
+        }
+    }
+    Ok(result)
+}
+
 pub fn tiling_desktop() -> Result<TilingDesktop> {
     let _com = Com::enter()?;
     let manager = manager()?;
     let _dpi = DpiContext::enter();
-    unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> BOOL {
-        // SAFETY: EnumWindows synchronously borrows this live exclusive Vec.
-        unsafe { &mut *(data.0 as *mut Vec<HWND>) }.push(window);
-        BOOL(1)
-    }
     let mut result = TilingDesktop::default();
     // SAFETY: All Win32 calls validate opaque handles. Output buffers are live,
     // initialized and correctly sized. No borrowed pointers outlive these calls.

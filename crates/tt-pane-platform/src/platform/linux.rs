@@ -89,6 +89,17 @@ pub fn tiling_desktop() -> Result<crate::TilingDesktop> {
     }
 }
 
+/// Application windows on the current workspace, front to back.
+pub fn stacked_windows() -> Result<Vec<crate::StackedWindow>> {
+    if gnome_session() {
+        gnome::stacked_windows()
+    } else if x11_session() {
+        x11::stacked_windows()
+    } else {
+        bail!(WINDOWS_UNSUPPORTED)
+    }
+}
+
 pub fn move_tiling_window(expected: &crate::TilingWindow, target: Rect) -> Result<Rect> {
     move_snapshot(&expected.snapshot, target)
 }

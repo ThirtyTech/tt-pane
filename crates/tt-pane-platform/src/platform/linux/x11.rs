@@ -78,6 +78,8 @@ struct Client {
     /// WM_NORMAL_HINTS resize increments; (1, 1) when sizes are exact.
     size_step: (i32, i32),
     /// A viewable, restored, resizable top-level application window.
+    /// In view and an ordinary window, maximized or not.
+    application: bool,
     tileable: bool,
 }
 
@@ -276,15 +278,16 @@ impl X11 {
             .map(|class| String::from_utf8_lossy(class.class()).into_owned())
             .unwrap_or_default();
         let docked = !self.property(window, DOCKED)?.is_empty();
-        let tileable = attributes.map_state == MapState::VIEWABLE
+        let application = attributes.map_state == MapState::VIEWABLE
             && !docked
             && normal
             && !transient
+            && !has("_NET_WM_STATE_HIDDEN")
+            && !has("_NET_WM_STATE_SKIP_TASKBAR");
+        let tileable = application
             && !fixed
             && area.is_some()
-            && !has("_NET_WM_STATE_HIDDEN")
             && !has("_NET_WM_STATE_FULLSCREEN")
-            && !has("_NET_WM_STATE_SKIP_TASKBAR")
             && !(has("_NET_WM_STATE_MAXIMIZED_VERT") && has("_NET_WM_STATE_MAXIMIZED_HORZ"));
         Ok(Client {
             snapshot: WindowSnapshot {
@@ -304,6 +307,7 @@ impl X11 {
             size_step: hints
                 .and_then(|h| h.size_increment)
                 .map_or((1, 1), |(w, h)| (w.max(1), h.max(1))),
+            application,
             tileable,
         })
     }
@@ -567,6 +571,34 @@ pub fn tiling_desktop() -> Result<crate::TilingDesktop> {
         }
         result.windows.sort_by_key(|w| w.snapshot.handle);
         Ok(result)
+    })
+}
+
+/// Application windows on the current desktop, front to back.
+pub fn stacked_windows() -> Result<Vec<crate::StackedWindow>> {
+    with(|x| {
+        x.require_ewmh()?;
+        let current = x
+            .property(x.root, "_NET_CURRENT_DESKTOP")?
+            .first()
+            .copied()
+            .unwrap_or(0);
+        let monitors = x.monitors()?;
+        // Bottom to top, per EWMH.
+        let clients = x.property(x.root, "_NET_CLIENT_LIST_STACKING")?;
+        Ok(clients
+            .into_iter()
+            .rev()
+            // A window can close mid-enumeration; skip it. Work areas aren't
+            // needed here, so neither are the panels' struts.
+            .filter_map(|window| x.inspect(window, &monitors, &[]).ok())
+            .filter(|c| c.application && (c.desktop == current || c.desktop == ALL_DESKTOPS))
+            .map(|client| crate::StackedWindow {
+                handle: client.snapshot.handle,
+                id: client.snapshot.id,
+                bounds: client.snapshot.bounds,
+            })
+            .collect())
     })
 }
 

@@ -37,6 +37,12 @@ pub fn binary_positions_disposable_window_on_every_monitor(
         }
         BOOL(1)
     }
+    let is_corner = |action| {
+        matches!(
+            action,
+            Action::TopLeft | Action::TopRight | Action::BottomLeft | Action::BottomRight
+        )
+    };
     struct TestWindow(HWND);
     impl Drop for TestWindow {
         fn drop(&mut self) {
@@ -204,7 +210,12 @@ pub fn binary_positions_disposable_window_on_every_monitor(
                     } else {
                         gaps.inset(area, expected)
                     };
-                    let actual = apply_command(action, window.0, true);
+                    let mut actual = apply_command(action, window.0, true);
+                    // Beside one of the desktop's own windows, a corner's first
+                    // press fills the free part and the second the whole corner.
+                    if step == 0 && is_corner(action) && actual != expected {
+                        actual = apply_command(action, window.0, true);
+                    }
                     assert_eq!(
                         actual, expected,
                         "{action:?}, growth step {step} on {area:?}"
@@ -247,7 +258,11 @@ pub fn binary_positions_disposable_window_on_every_monitor(
                         expected.width, resize_area.width,
                         "Expansion should stop at the work-area edge"
                     );
-                    let base = apply_command(action, window.0, true);
+                    let whole = base;
+                    let mut base = apply_command(action, window.0, true);
+                    if is_corner(action) && base != whole {
+                        base = apply_command(action, window.0, true);
+                    }
                     let reduced = apply_command(Action::ShrinkWidth, window.0, true);
                     let gap = base.freed_width_gap(reduced).unwrap();
                     let gap = if action == Action::Center {

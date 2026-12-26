@@ -1223,7 +1223,7 @@ impl Settings {
                 [
                     setting(
                         "Growth per press",
-                        "The first press places the window. Repeats multiply its size, keeping the corner or edge anchored. Center starts at 50% and grows equally in every direction.",
+                        "The first press places the window, beside a window that already fills part of that corner; the next press takes the whole corner. Repeats multiply its size, keeping the corner or edge anchored. Center starts at 50% and grows equally in every direction.",
                         stepper(
                             step_button("growth-less", "−").on_click(cx.listener(
                                 |this, _, _, cx| {

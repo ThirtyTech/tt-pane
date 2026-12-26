@@ -329,6 +329,20 @@ fn list(connection: &Connection) -> Result<(Vec<Listed>, Vec<Rect>)> {
     ))
 }
 
+/// Application windows on the active workspace, topmost first.
+pub fn stacked_windows() -> Result<Vec<crate::StackedWindow>> {
+    Ok(list(&connection()?)?
+        .0
+        .into_iter()
+        .filter(|window| window.application)
+        .map(|window| crate::StackedWindow {
+            handle: window.handle,
+            id: window_id(window.handle),
+            bounds: window.frame,
+        })
+        .collect())
+}
+
 /// Mirrors the Windows candidate rules over GNOME's stacking order.
 fn candidates(
     selected: u64,

@@ -764,6 +764,31 @@ fn window_spaces(numbers: &[u32]) -> std::collections::HashMap<u32, String> {
     spaces
 }
 
+/// Standard windows of other applications on the visible Spaces, front to back.
+pub fn stacked_windows() -> Result<Vec<super::StackedWindow>> {
+    trusted()?;
+    let own = std::process::id() as i32;
+    let docked = docked::load().windows;
+    let mut standard = std::collections::HashMap::<i32, Vec<(CFType, Rect)>>::new();
+    Ok(listed_windows()?
+        .into_iter()
+        .filter(|w| w.layer == 0 && w.pid != own)
+        .filter_map(|w| {
+            let id = window_id(w.pid, w.number);
+            let is_standard = standard
+                .entry(w.pid)
+                .or_insert_with(|| application_windows(w.pid))
+                .iter()
+                .any(|(_, rect)| near(*rect, w.rect));
+            (is_standard && !docked.contains(&id)).then_some(super::StackedWindow {
+                handle: u64::from(w.number),
+                id,
+                bounds: w.rect,
+            })
+        })
+        .collect())
+}
+
 /// Standard, restored, resizable windows of other applications on the visible
 /// Spaces. Identities also cover these applications' minimized windows.
 pub fn tiling_desktop() -> Result<super::TilingDesktop> {

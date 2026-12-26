@@ -2,6 +2,7 @@
 //! CLI share state under the cycle lock.
 use crate::{
     config::{Config, Tiling},
+    free_space::free_region,
     geometry::{Action, Rect},
     platform,
     positioning::{near, sidecar},
@@ -493,71 +494,6 @@ fn snapped_cell(bounds: Rect, area: Rect, gaps: crate::geometry::SnapGaps) -> Op
         width: (cr - cl) as i32,
         height: (cb - ct) as i32,
     })
-}
-
-/// The largest rectangle of `area` that no cell covers, preferring the squarer
-/// one on a tie. None means tiles use the whole area: nothing is snapped, or
-/// what is left is under a fifth of the area across or down.
-fn free_region(area: Rect, cells: &[Rect]) -> Option<Rect> {
-    if cells.is_empty() {
-        return None;
-    }
-    let edges = |start: fn(&Rect) -> i32, size: fn(&Rect) -> i32| {
-        let mut edges: Vec<i64> = std::iter::once(&area)
-            .chain(cells)
-            .flat_map(|r| {
-                [
-                    i64::from(start(r)),
-                    i64::from(start(r)) + i64::from(size(r)),
-                ]
-            })
-            .collect();
-        edges.sort_unstable();
-        edges.dedup();
-        edges
-    };
-    let xs = edges(|r| r.x, |r| r.width);
-    let ys = edges(|r| r.y, |r| r.height);
-    let span = |r: &Rect| {
-        let (x, y) = (i64::from(r.x), i64::from(r.y));
-        (x, y, x + i64::from(r.width), y + i64::from(r.height))
-    };
-    let (al, at, ar, ab) = span(&area);
-    let cells: Vec<_> = cells.iter().map(span).collect();
-    // Scored by area, then by the shorter side.
-    let mut best: Option<((i64, i64), Rect)> = None;
-    for (i, &l) in xs.iter().enumerate() {
-        for &r in &xs[i + 1..] {
-            for (j, &t) in ys.iter().enumerate() {
-                for &b in &ys[j + 1..] {
-                    if l < al || r > ar || t < at || b > ab {
-                        continue;
-                    }
-                    if cells
-                        .iter()
-                        .any(|&(cl, ct, cr, cb)| cl < r && l < cr && ct < b && t < cb)
-                    {
-                        continue;
-                    }
-                    let score = ((r - l) * (b - t), (r - l).min(b - t));
-                    if best.is_none_or(|(s, _)| score > s) {
-                        let region = Rect {
-                            x: l as i32,
-                            y: t as i32,
-                            width: (r - l) as i32,
-                            height: (b - t) as i32,
-                        };
-                        best = Some((score, region));
-                    }
-                }
-            }
-        }
-    }
-    let (_, region) = best?;
-    if region.width * 5 < area.width || region.height * 5 < area.height {
-        return None;
-    }
-    (region != area).then_some(region)
 }
 
 fn lock(path: &Path) -> Result<File> {

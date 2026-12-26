@@ -5,6 +5,7 @@ pub mod autostart;
 pub mod centered;
 pub mod config;
 pub mod dock;
+mod free_space;
 #[cfg(target_os = "linux")]
 pub mod gnome;
 pub mod instance;

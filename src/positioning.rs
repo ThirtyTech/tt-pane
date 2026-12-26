@@ -1,6 +1,7 @@
 //! Repeated-position cycles shared by tray shortcuts and standalone CLI processes.
 use crate::{
     config::{Config, Growth},
+    free_space::free_corner,
     geometry::{Action, HorizontalAnchor, Rect},
     platform,
 };
@@ -58,6 +59,10 @@ struct Cycle {
     /// so a reversing press restores that rect exactly.
     #[serde(default)]
     undo: Vec<(Action, Rect)>,
+    /// The window went into the free part of a corner; the next press gives it
+    /// the whole corner.
+    #[serde(default)]
+    filled: bool,
 }
 
 impl Cycle {
@@ -83,6 +88,7 @@ impl Cycle {
             width_anchor: None,
             gaps: Vec::new(),
             undo: Vec::new(),
+            filled: false,
         })
     }
 
@@ -196,6 +202,7 @@ impl Cycle {
             width_anchor: None,
             gaps: Vec::new(),
             undo,
+            filled: false,
         }
     }
 
@@ -253,7 +260,28 @@ impl Cycle {
             width_anchor: Some(anchor),
             gaps: Vec::new(),
             undo: Vec::new(),
+            filled: false,
         }
+    }
+
+    /// Whether this press repeats the last one, on a window left where it was.
+    fn continues(
+        &self,
+        window: &str,
+        action: Action,
+        area: Rect,
+        current: Rect,
+        growth: Growth,
+    ) -> bool {
+        self.version == 1
+            && self.window == window
+            && self.action == action
+            && self.area == area
+            && self.growth == growth
+            // Ignore baselines produced by older placement rules (e.g. Center).
+            && self.base == action.target(area, current)
+            && self.step <= growth.steps
+            && near(self.last, current)
     }
 
     fn next(
@@ -264,18 +292,9 @@ impl Cycle {
         current: Rect,
         growth: Growth,
     ) -> Self {
-        let previous = previous.filter(|p| {
-            p.version == 1
-                && p.window == window
-                && p.action == action
-                && p.area == area
-                && p.growth == growth
-                // Ignore baselines produced by older placement rules (e.g. Center).
-                && p.base == action.target(area, current)
-                && p.step <= growth.steps
-                && near(p.last, current)
-        });
+        let previous = previous.filter(|p| p.continues(window, action, area, current, growth));
         let (base, step) = match previous {
+            Some(p) if p.filled => (p.base, 0),
             Some(p) => (p.base, if p.step < growth.steps { p.step + 1 } else { 0 }),
             None => (action.target(area, current), 0),
         };
@@ -301,7 +320,35 @@ impl Cycle {
             width_anchor: None,
             gaps: Vec::new(),
             undo: Vec::new(),
+            filled: false,
         }
+    }
+
+    /// `next` for a corner: a first press goes into the part of the corner `free`
+    /// finds, if any. Not when the window is there already, so the press still
+    /// does something, and not when it has the whole corner. `place` gives the
+    /// bounds a target ends up at, gaps and dock included.
+    #[allow(clippy::too_many_arguments)]
+    fn next_in_corner(
+        previous: Option<&Self>,
+        window: &str,
+        action: Action,
+        area: Rect,
+        current: Rect,
+        growth: Growth,
+        free: impl FnOnce(Rect) -> Option<Rect>,
+        place: impl Fn(Rect) -> Rect,
+    ) -> Self {
+        let mut cycle = Self::next(previous, window, action, area, current, growth);
+        if !previous.is_some_and(|p| p.continues(window, action, area, current, growth))
+            && !near(place(cycle.base), current)
+            && let Some(free) = free(cycle.base)
+            && !near(place(free), current)
+        {
+            cycle.last = free;
+            cycle.filled = true;
+        }
+        cycle
     }
 }
 
@@ -600,16 +647,56 @@ fn position(
     };
     let dock_panel = dock.as_ref().and_then(|d| d.panel());
     let mut squeeze: Option<(String, Rect, Rect)> = None;
+    // A corner snap goes beside the windows already in that corner first. Read
+    // them before the snap starts using the native connection. Tiling keeps its
+    // tiles out of snapped windows' way itself.
+    let corner = matches!(
+        action,
+        Action::TopLeft | Action::TopRight | Action::BottomLeft | Action::BottomRight
+    );
+    let others = if corner && !crate::tiling::active(config, path) {
+        platform::stacked_windows().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    #[cfg(any(windows, target_os = "linux"))]
+    let centered = group.handles();
+    #[cfg(target_os = "macos")]
+    let centered = Vec::new();
     // Animate this single-window snap from its live bounds,
     // snapped or not. Tiling and group moves above and below stay instant.
     let actual = platform::with_snap_animation(config.animation.duration(), || {
         platform::apply_with(window, &mut |id, area, current| {
+            let panel = dock_panel
+                .filter(|&panel| platform::dock::intersects(area, panel))
+                .map(|panel| (panel, config.dock.edge));
+            let clear = |rect: Rect| match panel {
+                Some((panel, edge)) => platform::dock::avoid(
+                    rect,
+                    panel,
+                    edge,
+                    platform::dock::snap_gap(config.gaps.inner),
+                ),
+                None => rect,
+            };
             let mut cycle = if action == Action::FillGap {
                 Cycle::fill_gap(previous.as_ref(), id, area, config.growth)?
             } else if action.adjusts_width() {
                 Cycle::adjust_width(previous.as_ref(), id, action, area, current, config)
             } else if action.sizes_alone() {
                 Cycle::size_alone(previous.as_ref(), id, action, area, current, config)
+            } else if corner {
+                let others: Vec<_> = others.iter().filter(|w| w.id != id).cloned().collect();
+                Cycle::next_in_corner(
+                    previous.as_ref(),
+                    id,
+                    action,
+                    area,
+                    current,
+                    config.growth,
+                    |corner| free_corner(corner, area, config.gaps, panel, &others, &centered),
+                    |rect| clear(config.gaps.inset(area, rect)),
+                )
             } else {
                 Cycle::next(previous.as_ref(), id, action, area, current, config.growth)
             };
@@ -637,19 +724,10 @@ fn position(
                     };
                 }
             }
-            if let Some(panel) = dock_panel
-                && platform::dock::intersects(area, panel)
-            {
-                let original = cycle.last;
-                cycle.last = platform::dock::avoid(
-                    original,
-                    panel,
-                    config.dock.edge,
-                    platform::dock::snap_gap(config.gaps.inner),
-                );
-                if cycle.last != original {
-                    squeeze = Some((id.to_owned(), original, cycle.last));
-                }
+            let original = cycle.last;
+            cycle.last = clear(original);
+            if cycle.last != original {
+                squeeze = Some((id.to_owned(), original, cycle.last));
             }
             let target = cycle.last;
             next = Some(cycle);
@@ -1129,6 +1207,125 @@ mod tests {
                     .min(f64::from(AREA.height)) as i32
             );
         }
+    }
+
+    /// Presses `action` on a window at `current` beside `others`, gaps included.
+    fn snap(
+        previous: Option<&Cycle>,
+        action: Action,
+        current: Rect,
+        others: &[Rect],
+        growth: Growth,
+    ) -> Cycle {
+        let gaps = crate::geometry::SnapGaps::default();
+        let others: Vec<_> = others
+            .iter()
+            .zip(1..)
+            .map(|(&bounds, handle)| platform::StackedWindow {
+                handle,
+                id: format!("test:{handle}"),
+                bounds,
+            })
+            .collect();
+        let place = |rect| gaps.inset(AREA, rect);
+        let mut cycle = Cycle::next_in_corner(
+            previous,
+            "snapped",
+            action,
+            AREA,
+            current,
+            growth,
+            |corner| free_corner(corner, AREA, gaps, None, &others, &[]),
+            place,
+        );
+        let actual = place(cycle.last);
+        cycle.record_result(previous, actual);
+        cycle
+    }
+
+    #[test]
+    fn a_corner_press_fills_the_free_part_then_the_whole_corner_then_grows() {
+        let gaps = crate::geometry::SnapGaps::default();
+        for action in [
+            Action::TopLeft,
+            Action::TopRight,
+            Action::BottomLeft,
+            Action::BottomRight,
+        ] {
+            for growth in [
+                Growth::default(),
+                Growth {
+                    percent: 15,
+                    steps: 0,
+                },
+            ] {
+                let whole = gaps.inset(AREA, action.target(AREA, CURRENT));
+                let half = Rect {
+                    width: whole.width / 2,
+                    ..whole
+                };
+                let filled = snap(None, action, CURRENT, &[half], growth);
+                assert!(filled.filled);
+                assert_eq!(filled.last.intersection(half), None);
+                assert_eq!(
+                    filled.last.x,
+                    half.x + half.width + gaps.inner as i32 * 2,
+                    "{action:?}"
+                );
+                assert_eq!(filled.last.x + filled.last.width, whole.x + whole.width);
+                assert_eq!((filled.last.y, filled.last.height), (whole.y, whole.height));
+                // The state is shared by separate processes through a file.
+                let filled: Cycle =
+                    serde_json::from_str(&serde_json::to_string(&filled).unwrap()).unwrap();
+                let mut cycle = snap(Some(&filled), action, filled.last, &[half], growth);
+                assert_eq!((cycle.last, cycle.filled), (whole, false));
+                for _ in 0..growth.steps {
+                    let next = snap(Some(&cycle), action, cycle.last, &[half], growth);
+                    assert!(next.last.width > cycle.last.width);
+                    cycle = next;
+                }
+                cycle = snap(Some(&cycle), action, cycle.last, &[half], growth);
+                assert_eq!(cycle.last, whole);
+                // Moved away, by hand or with another shortcut, it starts over.
+                let dragged = snap(Some(&cycle), action, CURRENT, &[half], growth);
+                assert_eq!(dragged.last, filled.last);
+                let mut away = Cycle::next(
+                    Some(&cycle),
+                    "snapped",
+                    Action::Right,
+                    AREA,
+                    cycle.last,
+                    growth,
+                );
+                away.record_result(Some(&cycle), away.last);
+                let back = snap(Some(&away), action, away.last, &[half], growth);
+                assert_eq!(back.last, filled.last);
+                // Another window's snap replaces the saved cycle. The window goes
+                // on from where it is instead of standing still or shrinking.
+                let lost = snap(None, action, filled.last, &[half], growth);
+                assert_eq!(lost.last, whole);
+                let lost = snap(None, action, whole, &[half], growth);
+                assert_eq!(lost.last, whole);
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_corner_and_older_saved_state_snap_as_before() {
+        let whole = Action::TopLeft.target(AREA, CURRENT);
+        let cycle = snap(None, Action::TopLeft, CURRENT, &[], Growth::default());
+        assert_eq!((cycle.base, cycle.filled), (whole, false));
+        let mut saved = serde_json::to_value(&cycle).unwrap();
+        saved.as_object_mut().unwrap().remove("filled").unwrap();
+        let old: Cycle = serde_json::from_value(saved).unwrap();
+        let next = snap(
+            Some(&old),
+            Action::TopLeft,
+            old.last,
+            &[],
+            Growth::default(),
+        );
+        assert_eq!(next.step, 1);
     }
 
     #[test]

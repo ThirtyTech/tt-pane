@@ -139,6 +139,28 @@ pub struct TilingDesktop {
     pub interacting: bool,
 }
 
+/// An application window in view, maximized ones included.
+#[derive(Debug, Clone)]
+pub struct StackedWindow {
+    pub handle: u64,
+    /// The same id `apply_with` gives its callback.
+    pub id: String,
+    pub bounds: Rect,
+}
+
+/// Application windows in view, front to back. Docked windows, minimized ones
+/// and overlays are left out.
+pub fn stacked_windows() -> Result<Vec<StackedWindow>> {
+    #[cfg(target_os = "windows")]
+    return windows::stacked_windows();
+    #[cfg(target_os = "macos")]
+    return macos::stacked_windows();
+    #[cfg(target_os = "linux")]
+    return linux::stacked_windows();
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    anyhow::bail!("Unsupported operating system")
+}
+
 /// The dock on GNOME, X11 and Wayland, through the Shell extension.
 #[cfg(target_os = "linux")]
 pub use linux::{
