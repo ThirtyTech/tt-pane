@@ -184,7 +184,13 @@ After positioning and shrinking a window, select a **different window on the sam
 
 One gap is remembered per monitor. Switching windows does not lose it; successfully filling it consumes it. If a centered window leaves two gaps, the larger side is selected, with the right side winning ties. A missing gap or selecting the source window reports an error without repositioning it. Use `tt-pane apply fill-gap --json` for the same operation from scripts or Herdr. The binding is editable in Settings; a numpad Multiply key can also be recorded.
 
-Gaps record tt-pane's own resizing operations, rather than scanning the desktop for empty space. tt-pane updates or clears them when it resizes/repositions their source, or places a window over the saved slot. Manual dragging, resizing, and closing windows outside tt-pane are not monitored; make a fresh width adjustment to update the gap. A monitor work-area change requires a new gap. Application minimum sizes can constrain how closely a destination fits.
+To fill what is left of a corner without a saved gap, snap to that corner (see below). Gaps record tt-pane's own resizing operations, rather than scanning the desktop for empty space. tt-pane updates or clears them when it resizes/repositions their source, or places a window over the saved slot. Manual dragging, resizing, and closing windows outside tt-pane are not monitored; make a fresh width adjustment to update the gap. A monitor work-area change requires a new gap. Application minimum sizes can constrain how closely a destination fits.
+
+### Snap beside a window in a corner
+
+When another window takes up part of a corner, snapping to that corner fills the free part first. Press the same shortcut again to take the whole corner; further presses grow the window as below. For example, narrow a top-left window to half its width, select another window and press **Ctrl+Alt+7**: it goes beside the first one, and a second press covers the corner. Move it away, by shortcut or mouse, and snapping it back starts with the free part again.
+
+This works for the four corners, whichever way the first window was resized, because tt-pane looks at where windows are when you press. The window takes the largest free rectangle, with the usual gaps, and stays clear of the dock. The whole corner is used straight away when nothing in it is free, or when the free part is under a fifth of the corner's width or height. Windows floating over the corner, centered windows, and anything behind a window that covers the whole corner don't count. Halves, Center and Fill work area are placed as usual, and so are all snaps while automatic tiling is on.
 
 ### Repeated shortcuts
 

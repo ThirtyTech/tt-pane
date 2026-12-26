@@ -15,6 +15,18 @@ Corners stay anchored. Bottom left grows upward and right; left and right halves
 
 In **Settings → Snapping → Repeat shortcut to grow**, adjust **Growth per press** (1–100%) and **Steps before reset** (0–20). Zero steps disables growth. Changing action, window, monitor work area, or growth settings starts a new cycle. External moves or resizes also reset it, allowing two pixels for platform rounding. There is no timeout.
 
+## Snap beside a window in a corner
+
+When another window takes up part of a corner, snapping to that corner fills the free part first:
+
+1. Snap a window to the top left and make it narrower or shorter, with a shortcut or the mouse.
+2. Select another window and press **Ctrl + Alt + 7**. It takes the free part of the corner.
+3. Press it again to take the whole corner. Further presses grow it as above.
+
+Move the window away and snap it back, and it starts with the free part again. All four corners work this way.
+
+The window takes the largest free rectangle, with the usual gaps, and stays clear of the dock. It takes the whole corner straight away when nothing in it is free, or when the free part is under a fifth of the corner’s width or height. Windows floating over the corner, centered windows, and anything behind a window that covers the whole corner don’t count. Halves, Center and Fill work area are placed as usual, and so are all snaps while automatic tiling is on.
+
 ## Adjust only the width
 
 **Ctrl + Alt + -** shrinks the current width by 25%; **Ctrl + Alt + =** expands it by 25%. Height and vertical position stay fixed.
