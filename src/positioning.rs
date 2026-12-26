@@ -471,6 +471,15 @@ fn apply_inner(
     // Resolve symlinks when the config exists so aliases share one cycle.
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let tiling = config.tiling.enabled || sidecar(&path, ".tiling.json").exists();
+    // Snaps stop short of the dock panel, so focus looks for them beside it too.
+    platform::set_snap_panel(if action.focuses() && config.dock.enabled {
+        crate::dock::Dock::load(&path)
+            .ok()
+            .and_then(|dock| dock.panel())
+            .map(|panel| (panel, config.dock.edge))
+    } else {
+        None
+    });
     #[cfg(not(any(windows, target_os = "linux")))]
     if action.focuses() && !tiling {
         return platform::focus_window_filtered(window, action, visibility, &[]);

@@ -67,11 +67,10 @@ impl Bounds {
     }
 }
 
-/// Edge placements remain navigable even when covered. Use live work-area
-/// alignment so native OS snaps and resized tiles qualify without stale history.
+/// Snapped windows remain navigable even when covered.
 pub(crate) fn focus_eligible(
     window: Rect,
-    work_area: Option<Rect>,
+    snapped: bool,
     screens: &[Rect],
     above: &[Rect],
     visibility: FocusVisibility,
@@ -80,7 +79,7 @@ pub(crate) fn focus_eligible(
         window,
         screens,
         above,
-        if is_snapped(window, work_area) {
+        if snapped {
             FocusVisibility::IncludeHidden
         } else {
             visibility
@@ -88,8 +87,89 @@ pub(crate) fn focus_eligible(
     )
 }
 
+/// Whether a window touches an edge of the work area, or the line along the
+/// dock panel, which snaps stop short of.
 pub(crate) fn is_snapped(window: Rect, work_area: Option<Rect>) -> bool {
-    is_snapped_with_gaps(window, work_area, crate::SNAP_GAPS.get())
+    let gaps = crate::SNAP_GAPS.get();
+    is_snapped_with_gaps(window, work_area, gaps)
+        || work_area
+            .zip(crate::SNAP_PANEL.get())
+            .is_some_and(|(area, (panel, edge))| {
+                // The whole line counts, also past the ends of a short panel: a
+                // corner shared by several windows is cut back as one.
+                let clear = crate::dock::avoid(area, panel, edge, 0);
+                let beside = crate::geometry::SnapGaps {
+                    outer: crate::dock::snap_gap(gaps.inner),
+                    ..gaps
+                };
+                clear != area && is_snapped_with_gaps(window, Some(clear), beside)
+            })
+}
+
+/// A window as focus navigation sees it, to tell snapped ones from floating ones.
+#[derive(Clone, Copy)]
+pub(crate) struct Placed {
+    pub rect: Rect,
+    /// None for windows that can't be snapped, such as panels and utilities.
+    pub work_area: Option<Rect>,
+    /// A centered-group member stays a middle window: nothing is snapped to it.
+    pub middle: bool,
+}
+
+/// Which windows are snapped. Use live positions so native OS snaps and resized
+/// tiles qualify without stale history. Besides those at an edge, this finds the
+/// ones that only touch others in a corner they share: at least two sides sit one
+/// gap from a snapped window, or on a middle line of the work area. One side
+/// alone could be a floating window that happens to line up.
+pub(crate) fn snapped(windows: &[Placed]) -> Vec<bool> {
+    let mut found: Vec<bool> = windows
+        .iter()
+        .map(|w| is_snapped(w.rect, w.work_area))
+        .collect();
+    let inner = i64::from(crate::SNAP_GAPS.get().inner);
+    let near = |distance: i64, gap: i64| (distance - gap).abs() <= 2;
+    // Windows found in one round can hold up others in the next.
+    loop {
+        let joined: Vec<usize> = (0..windows.len())
+            .filter(|&i| {
+                let w = windows[i];
+                let Some(area) = w.work_area else {
+                    return false;
+                };
+                if found[i] || w.middle || w.rect.width <= 0 || w.rect.height <= 0 {
+                    return false;
+                }
+                let (r, a) = (Bounds::from_rect(w.rect), Bounds::from_rect(area));
+                let (x, y) = ((a.left + a.right) / 2, (a.top + a.bottom) / 2);
+                // Left, top, right, bottom.
+                let mut held = [
+                    near(r.left - x, inner),
+                    near(r.top - y, inner),
+                    near(x - r.right, inner),
+                    near(y - r.bottom, inner),
+                ];
+                for (j, other) in windows.iter().enumerate() {
+                    if !found[j] || other.middle || other.work_area != w.work_area {
+                        continue;
+                    }
+                    let o = Bounds::from_rect(other.rect);
+                    let across = r.top < o.bottom && o.top < r.bottom;
+                    let down = r.left < o.right && o.left < r.right;
+                    held[0] |= across && near(r.left - o.right, 2 * inner);
+                    held[1] |= down && near(r.top - o.bottom, 2 * inner);
+                    held[2] |= across && near(o.left - r.right, 2 * inner);
+                    held[3] |= down && near(o.top - r.bottom, 2 * inner);
+                }
+                held.into_iter().filter(|&side| side).count() >= 2
+            })
+            .collect();
+        if joined.is_empty() {
+            return found;
+        }
+        for i in joined {
+            found[i] = true;
+        }
+    }
 }
 
 pub(crate) fn is_snapped_with_gaps(
@@ -179,12 +259,171 @@ mod tests {
             height,
         }
     }
+    /// Eligibility of a window on its own, with no others to be snapped to.
+    fn focus_eligible(
+        window: Rect,
+        work_area: Option<Rect>,
+        screens: &[Rect],
+        above: &[Rect],
+        visibility: FocusVisibility,
+    ) -> bool {
+        let snapped = is_snapped(window, work_area);
+        super::focus_eligible(window, snapped, screens, above, visibility)
+    }
     const WINDOW: Rect = Rect {
         x: 0,
         y: 0,
         width: 100,
         height: 100,
     };
+
+    const AREA: Rect = Rect {
+        x: 0,
+        y: 0,
+        width: 3840,
+        height: 2112,
+    };
+
+    /// Which of these windows, on one monitor with the default gaps, are snapped.
+    fn snapped_on_area(
+        panel: Option<(Rect, crate::dock::DockEdge)>,
+        windows: &[Rect],
+    ) -> Vec<bool> {
+        let gaps = crate::SNAP_GAPS.replace(crate::geometry::SnapGaps::default());
+        crate::set_snap_panel(panel);
+        let placed: Vec<_> = windows
+            .iter()
+            .map(|&rect| Placed {
+                rect,
+                work_area: Some(AREA),
+                middle: false,
+            })
+            .collect();
+        let found = snapped(&placed);
+        crate::set_snap_panel(None);
+        crate::set_snap_gaps(gaps);
+        found
+    }
+
+    #[test]
+    fn windows_sharing_a_corner_beside_the_dock_panel_are_all_snapped() {
+        use crate::{
+            dock::DockEdge,
+            geometry::{Action, focus_neighbor},
+        };
+        // A layout from a real desktop. The panel ends before the third window.
+        let panel = Some((r(0, 0, 1104, 216), DockEdge::Top));
+        let windows = [
+            r(20, 226, 551, 825),
+            r(581, 226, 524, 825),
+            r(1115, 226, 800, 825),
+            r(1925, 20, 1895, 1031),
+            r(20, 1061, 1895, 1031),
+            r(1925, 1061, 1895, 1031),
+            // Floating.
+            r(288, 298, 322, 633),
+            r(923, 698, 1920, 1056),
+        ];
+        let found = snapped_on_area(panel, &windows);
+        assert_eq!(found, [true, true, true, true, true, true, false, false]);
+        let next = |from: usize, action| {
+            let to: Vec<usize> = (0..windows.len())
+                .filter(|&i| i != from && found[i])
+                .collect();
+            let rects: Vec<_> = to.iter().map(|&i| windows[i]).collect();
+            focus_neighbor(windows[from], &rects, action).map(|i| to[i])
+        };
+        for (from, to) in [(3, 2), (2, 1), (1, 0)] {
+            assert_eq!(next(from, Action::FocusLeft), Some(to));
+            assert_eq!(next(to, Action::FocusRight), Some(from));
+        }
+        // The bottom row keeps to itself, though the third window is nearer.
+        assert_eq!(next(5, Action::FocusLeft), Some(4));
+        assert_eq!(next(4, Action::FocusRight), Some(5));
+        // Without the panel, the first still touches the left edge. The others
+        // are held up by it and by each other only on their sides.
+        assert!(snapped_on_area(None, &windows)[0]);
+    }
+
+    #[test]
+    fn windows_touching_only_others_in_a_corner_are_snapped() {
+        // Left half of the corner, then its right half split in two; the lower
+        // one touches no edge of the screen. Mirrored into all four corners.
+        let corner = [
+            r(20, 20, 935, 1031),
+            r(965, 20, 950, 508),
+            r(965, 538, 950, 513),
+        ];
+        let mirror = |rect: Rect, across: bool, down: bool| Rect {
+            x: if across {
+                AREA.width - rect.x - rect.width
+            } else {
+                rect.x
+            },
+            y: if down {
+                AREA.height - rect.y - rect.height
+            } else {
+                rect.y
+            },
+            ..rect
+        };
+        for (across, down) in [(false, false), (true, false), (false, true), (true, true)] {
+            let windows = corner.map(|rect| mirror(rect, across, down));
+            assert_eq!(snapped_on_area(None, &windows), [true; 3]);
+        }
+        // The corner's own edge moved, and the split with it.
+        let resized = [
+            r(20, 20, 935, 1231),
+            r(965, 20, 750, 508),
+            r(965, 538, 750, 713),
+            r(20, 1261, 1695, 831),
+        ];
+        assert_eq!(snapped_on_area(None, &resized), [true; 4]);
+        // A row of windows, each held up by the one before.
+        let chain = [
+            r(20, 20, 3800, 500),
+            r(20, 530, 480, 500),
+            r(510, 530, 480, 500),
+            r(1000, 530, 480, 500),
+        ];
+        assert_eq!(snapped_on_area(None, &chain), [true; 4]);
+    }
+
+    #[test]
+    fn floating_windows_near_snapped_ones_stay_floating() {
+        let left = r(20, 20, 1895, 2072);
+        for floating in [
+            // One side in line with the snapped window, or a few pixels off.
+            r(1925, 300, 700, 500),
+            r(1930, 1066, 700, 500),
+            // Over the snapped window, and centered.
+            r(400, 300, 700, 500),
+            r(960, 528, 1920, 1056),
+        ] {
+            let found = snapped_on_area(None, &[left, floating]);
+            assert_eq!(found, [true, false], "{floating:?}");
+        }
+        // Neither a centered member nor a utility window holds up another one.
+        let gaps = crate::SNAP_GAPS.replace(crate::geometry::SnapGaps::default());
+        let window = |rect, work_area, middle| Placed {
+            rect,
+            work_area,
+            middle,
+        };
+        let lower = window(r(965, 538, 700, 400), Some(AREA), false);
+        let above = r(965, 20, 950, 508);
+        let beside = r(20, 20, 935, 1031);
+        for (work_area, middle, expected) in [
+            (Some(AREA), false, true),
+            (Some(AREA), true, false),
+            (None, false, false),
+        ] {
+            let others = [above, beside].map(|rect| window(rect, work_area, middle));
+            let found = snapped(&[lower, others[0], others[1]]);
+            assert_eq!(found[0], expected, "{work_area:?} {middle}");
+        }
+        crate::set_snap_gaps(gaps);
+    }
 
     #[test]
     fn background_only_excludes_even_fully_visible_middle_windows() {

@@ -665,26 +665,20 @@ fn focus_candidates(
             "Select a non-minimized window to change focus"
         );
         let current = from_rect(read_bounds(selected)?.1);
-        let snapped_only = if visibility == super::FocusVisibility::Hold {
+        let work_area = |window: HWND| {
             let mut info = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                 ..Default::default()
             };
-            ensure!(
-                GetMonitorInfoW(
-                    MonitorFromWindow(selected, MONITOR_DEFAULTTONEAREST),
-                    &mut info
-                )
-                .as_bool(),
-                "Could not read the selected window's monitor"
-            );
-            !group.is_empty()
-                || !crate::visibility::is_snapped(current, Some(from_rect(info.rcWork)))
-        } else {
-            false
+            GetMonitorInfoW(
+                MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
+                &mut info,
+            )
+            .as_bool()
+            .then(|| from_rect(info.rcWork))
         };
-        let middle_only = visibility == super::FocusVisibility::Hold && !snapped_only;
-        let visibility = if visibility == super::FocusVisibility::Hold {
+        let hold = visibility == super::FocusVisibility::Hold;
+        let visibility = if hold {
             super::FocusVisibility::IncludeHidden
         } else {
             visibility
@@ -704,13 +698,9 @@ fn focus_candidates(
                 "Could not enumerate screens for window visibility"
             );
         }
-        let mut above = Vec::new();
-        let mut candidates = Vec::new();
-        let mut bounds = Vec::new();
-        let mut members = Vec::new();
-        // Entering a center group targets its topmost (active) member, never a
-        // geometrically nearer peer stacked behind it.
-        let mut entered = Vec::new();
+        // Shown windows in Z-order; only those with a work area can be snapped.
+        let mut shown = Vec::new();
+        let mut placed = Vec::new();
         for window in windows {
             if glow::is_glow(window)
                 || dock::is_docked(window)
@@ -736,8 +726,38 @@ fn focus_candidates(
             let Ok((_, rect)) = read_bounds(window) else {
                 continue;
             };
-            let rect = from_rect(rect);
-            let is_middle = middle_members.contains(&(window.0 as usize as u64));
+            let application = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32
+                & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)
+                == 0;
+            let spatial = hold || visibility != super::FocusVisibility::IncludeHidden;
+            shown.push((window, application));
+            placed.push(crate::visibility::Placed {
+                rect: from_rect(rect),
+                work_area: (spatial && (application || window == selected))
+                    .then(|| work_area(window))
+                    .flatten(),
+                middle: middle_members.contains(&(window.0 as usize as u64)),
+            });
+        }
+        let snapped = crate::visibility::snapped(&placed);
+        let snapped_only = hold
+            && (!group.is_empty()
+                || !shown.iter().position(|w| w.0 == selected).map_or_else(
+                    || crate::visibility::is_snapped(current, work_area(selected)),
+                    |index| snapped[index],
+                ));
+        let middle_only = hold && !snapped_only;
+        let mut above = Vec::new();
+        let mut candidates = Vec::new();
+        let mut bounds = Vec::new();
+        let mut members = Vec::new();
+        // Entering a center group targets its topmost (active) member, never a
+        // geometrically nearer peer stacked behind it.
+        let mut entered = Vec::new();
+        for (((window, application), placed), snapped) in shown.into_iter().zip(placed).zip(snapped)
+        {
+            let rect = placed.rect;
+            let is_middle = placed.middle;
             let behind_group_top = is_middle && window != selected && {
                 let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
                 entered.contains(&monitor) || {
@@ -751,33 +771,15 @@ fn focus_candidates(
                     || (!group.contains(&(window.0 as usize as u64))
                         && MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)
                             == MonitorFromWindow(selected, MONITOR_DEFAULTTONEAREST)))
-                && (GetWindowLongPtrW(window, GWL_EXSTYLE) as u32
-                    & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0))
-                    == 0;
-            let mut info = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            let work_area = (selectable
-                && (snapped_only
-                    || middle_only
-                    || visibility != super::FocusVisibility::IncludeHidden)
-                && GetMonitorInfoW(
-                    MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
-                    &mut info,
-                )
-                .as_bool())
-            .then(|| from_rect(info.rcWork));
+                && application;
             // A hold from a floating window outside the group may still enter
             // the group; a hold out of the group itself only reaches edges.
             let enters_group = is_middle && group.is_empty();
             if selectable
-                && (!snapped_only
-                    || enters_group
-                    || (!is_middle && crate::visibility::is_snapped(rect, work_area)))
-                && (!middle_only || is_middle || !crate::visibility::is_snapped(rect, work_area))
+                && (!snapped_only || enters_group || (!is_middle && snapped))
+                && (!middle_only || is_middle || !snapped)
                 && (visibility != super::FocusVisibility::BackgroundOnly || !is_middle)
-                && crate::visibility::focus_eligible(rect, work_area, &screens, &above, visibility)
+                && crate::visibility::focus_eligible(rect, snapped, &screens, &above, visibility)
             {
                 candidates.push(window);
                 bounds.push(rect);
@@ -858,6 +860,107 @@ mod tests {
         }
         // SAFETY: Forward the original native message and its unchanged parameters.
         unsafe { DefWindowProcW(window, message, wparam, lparam) }
+    }
+
+    /// Shows three windows behind all others for a moment, so it only runs when
+    /// asked: `cargo test -p tt-pane-platform -- --ignored shared_corner`.
+    #[test]
+    #[ignore = "shows windows on the desktop"]
+    fn focus_reaches_every_window_in_a_shared_corner() {
+        use crate::geometry::{Action, SnapGaps, focus_neighbor};
+        struct OwnedWindow(HWND);
+        impl Drop for OwnedWindow {
+            fn drop(&mut self) {
+                // SAFETY: This test exclusively owns the window on its creating thread.
+                unsafe {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+        let _dpi = DpiContext::enter();
+        // SAFETY: The buffer is live and initialized with its own size.
+        let area = unsafe {
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let monitor = MonitorFromWindow(GetDesktopWindow(), MONITOR_DEFAULTTONEAREST);
+            assert!(GetMonitorInfoW(monitor, &mut info).as_bool());
+            from_rect(info.rcWork)
+        };
+        let gaps = SnapGaps::default();
+        crate::set_snap_gaps(gaps);
+        let panel = Rect {
+            width: area.width / 4,
+            height: 200,
+            ..area
+        };
+        crate::set_snap_panel(Some((panel, crate::dock::DockEdge::Top)));
+        let third = area.width / 6;
+        let expected = [0, 1, 2].map(|n| {
+            gaps.inset(
+                area,
+                Rect {
+                    x: area.x + n * third,
+                    y: area.y + 205,
+                    width: third,
+                    height: area.height / 2 - 205,
+                },
+            )
+        });
+        let windows = expected.map(|r| {
+            // SAFETY: Creates and shows a window owned by this thread and its guard,
+            // without activating it.
+            unsafe {
+                let window = OwnedWindow(
+                    CreateWindowExW(
+                        Default::default(),
+                        w!("STATIC"),
+                        w!("tt-pane focus test"),
+                        WS_POPUP,
+                        r.x,
+                        r.y,
+                        r.width,
+                        r.height,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                    .unwrap(),
+                );
+                SetWindowPos(
+                    window.0,
+                    Some(HWND_BOTTOM),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                )
+                .unwrap();
+                window
+            }
+        });
+        // Only the first touches an edge of the screen. Look at our own windows
+        // alone, whatever else the desktop has there.
+        let step = |from: usize, action| {
+            let handle = Some(windows[from].0.0 as usize as u64);
+            let found =
+                focus_candidates(handle, crate::FocusVisibility::BackgroundOnly, &[], &[]).unwrap();
+            let own: Vec<usize> = (0..windows.len())
+                .filter(|&n| found.windows.contains(&windows[n].0))
+                .collect();
+            assert_eq!(own.len(), 2, "from {from}: reaches only {own:?}");
+            let rects: Vec<_> = own.iter().map(|&n| expected[n]).collect();
+            focus_neighbor(found.current, &rects, action).map(|n| own[n])
+        };
+        assert_eq!(step(0, Action::FocusRight), Some(1));
+        assert_eq!(step(1, Action::FocusRight), Some(2));
+        assert_eq!(step(2, Action::FocusLeft), Some(1));
+        assert_eq!(step(1, Action::FocusLeft), Some(0));
+        crate::set_snap_panel(None);
+        crate::set_snap_gaps(SnapGaps { inner: 0, outer: 0 });
     }
 
     #[test]

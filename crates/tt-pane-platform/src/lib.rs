@@ -20,6 +20,8 @@ thread_local! {
     static SNAP_GAPS: std::cell::Cell<geometry::SnapGaps> = const {
         std::cell::Cell::new(geometry::SnapGaps { inner: 0, outer: 0 })
     };
+    static SNAP_PANEL: std::cell::Cell<Option<(geometry::Rect, dock::DockEdge)>> =
+        const { std::cell::Cell::new(None) };
     static SNAP_ANIMATION: std::cell::Cell<Option<std::time::Duration>> =
         const { std::cell::Cell::new(None) };
 }
@@ -47,6 +49,12 @@ pub fn snap_animation() -> Option<std::time::Duration> {
 /// Set layout spacing for synchronous native operations on this calling thread.
 pub fn set_snap_gaps(gaps: geometry::SnapGaps) {
     SNAP_GAPS.set(gaps);
+}
+
+/// Set the dock panel that snaps on this calling thread stop short of, so focus
+/// navigation knows the windows beside it are snapped. None without a panel.
+pub fn set_snap_panel(panel: Option<(geometry::Rect, dock::DockEdge)>) {
+    SNAP_PANEL.set(panel);
 }
 
 pub fn is_edge_snapped(

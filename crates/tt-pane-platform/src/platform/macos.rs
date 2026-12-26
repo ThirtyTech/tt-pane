@@ -438,8 +438,6 @@ pub fn focus_window(action: Action, visibility: super::FocusVisibility) -> Resul
     let screens = ScreenInfo::read(mtm)?;
     // Hold enters middle windows from an edge, or exits a middle window to the edges.
     let hold = visibility == FocusVisibility::Hold;
-    let snapped_only = hold && !crate::visibility::is_snapped(current, screens.work_area(current));
-    let middle_only = hold && !snapped_only;
     let visibility = if hold {
         FocusVisibility::IncludeHidden
     } else {
@@ -447,13 +445,8 @@ pub fn focus_window(action: Action, visibility: super::FocusVisibility) -> Resul
     };
     let own_pid = std::process::id() as i32;
     let record = docked::load();
-    let mut selected_seen = false;
-    let mut ax_windows = std::collections::HashMap::<i32, Vec<(CFType, Rect)>>::new();
-    let mut above = Vec::new();
-    let mut candidates = Vec::new();
-    let mut bounds = Vec::new();
     // Windows at or above the Dock layer (menu bar, Dock, overlays) are not app windows.
-    for listed in listed_windows()?
+    let shown: Vec<_> = listed_windows()?
         .into_iter()
         .filter(|w| (0..20).contains(&w.layer) && Some(w.number) != record.panel)
         // Docked windows are out of reach, except the one focus moves from.
@@ -461,12 +454,34 @@ pub fn focus_window(action: Action, visibility: super::FocusVisibility) -> Resul
             (w.pid == front_pid && near(w.rect, current))
                 || !record.windows.contains(&window_id(w.pid, w.number))
         })
-    {
-        let is_selected = !selected_seen && listed.pid == front_pid && near(listed.rect, current);
-        selected_seen |= is_selected;
-        if !is_selected && listed.layer == 0 && listed.pid != own_pid {
-            let work_area = screens.work_area(listed.rect);
-            let snapped = crate::visibility::is_snapped(listed.rect, work_area);
+        .collect();
+    let selected_index = shown
+        .iter()
+        .position(|w| w.pid == front_pid && near(w.rect, current));
+    let placed: Vec<_> = shown
+        .iter()
+        .enumerate()
+        .map(|(index, w)| crate::visibility::Placed {
+            rect: w.rect,
+            work_area: (Some(index) == selected_index || w.layer == 0 && w.pid != own_pid)
+                .then(|| screens.work_area(w.rect))
+                .flatten(),
+            middle: false,
+        })
+        .collect();
+    let snapped = crate::visibility::snapped(&placed);
+    let snapped_only = hold
+        && !selected_index.map_or_else(
+            || crate::visibility::is_snapped(current, screens.work_area(current)),
+            |index| snapped[index],
+        );
+    let middle_only = hold && !snapped_only;
+    let mut ax_windows = std::collections::HashMap::<i32, Vec<(CFType, Rect)>>::new();
+    let mut above = Vec::new();
+    let mut candidates = Vec::new();
+    let mut bounds = Vec::new();
+    for (index, (listed, snapped)) in shown.into_iter().zip(snapped).enumerate() {
+        if Some(index) != selected_index && listed.layer == 0 && listed.pid != own_pid {
             let element = ax_windows
                 .entry(listed.pid)
                 .or_insert_with(|| application_windows(listed.pid))
@@ -477,7 +492,7 @@ pub fn focus_window(action: Action, visibility: super::FocusVisibility) -> Resul
                 && (!middle_only || !snapped)
                 && crate::visibility::focus_eligible(
                     listed.rect,
-                    work_area,
+                    snapped,
                     &screens.frames,
                     &above,
                     visibility,

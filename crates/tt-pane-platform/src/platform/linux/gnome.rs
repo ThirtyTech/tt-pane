@@ -352,14 +352,23 @@ fn candidates(
     group: &[u64],
     middle_members: &[u64],
 ) -> Result<(Rect, Vec<u64>, Vec<Rect>)> {
-    let selected = windows
+    let index = windows
         .iter()
-        .find(|w| w.handle == selected)
+        .position(|w| w.handle == selected)
         .context("Select a window on the active workspace to change focus")?;
+    let selected = &windows[index];
     let current = selected.frame;
     let hold = visibility == FocusVisibility::Hold;
-    let snapped_only =
-        hold && (!group.is_empty() || !visibility::is_snapped(current, Some(selected.area)));
+    let placed: Vec<_> = windows
+        .iter()
+        .map(|w| visibility::Placed {
+            rect: w.frame,
+            work_area: (w.application || w.handle == selected.handle).then_some(w.area),
+            middle: middle_members.contains(&w.handle),
+        })
+        .collect();
+    let snapped = visibility::snapped(&placed);
+    let snapped_only = hold && (!group.is_empty() || !snapped[index]);
     let middle_only = hold && !snapped_only;
     let visibility = if hold {
         FocusVisibility::IncludeHidden
@@ -372,7 +381,7 @@ fn candidates(
     // Entering a center group targets its topmost (active) member, never a
     // geometrically nearer peer stacked behind it.
     let mut entered = Vec::new();
-    for window in windows {
+    for (window, snapped) in windows.iter().zip(snapped) {
         let is_middle = middle_members.contains(&window.handle);
         let behind_group_top = is_middle
             && window.handle != selected.handle
@@ -385,17 +394,13 @@ fn candidates(
             && !behind_group_top
             && ((!snapped_only && group.is_empty())
                 || (!group.contains(&window.handle) && window.monitor == selected.monitor));
-        let work_area = (selectable
-            && (snapped_only || middle_only || visibility != FocusVisibility::IncludeHidden))
-            .then_some(window.area);
-        let snapped = visibility::is_snapped(window.frame, work_area);
         if selectable
             // A hold from a floating window outside the group may still enter
             // the group; a hold out of the group itself only reaches edges.
             && (!snapped_only || (is_middle && group.is_empty()) || (!is_middle && snapped))
             && (!middle_only || is_middle || !snapped)
             && (visibility != FocusVisibility::BackgroundOnly || !is_middle)
-            && visibility::focus_eligible(window.frame, work_area, screens, &above, visibility)
+            && visibility::focus_eligible(window.frame, snapped, screens, &above, visibility)
         {
             handles.push(window.handle);
             bounds.push(window.frame);

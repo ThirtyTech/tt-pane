@@ -1018,7 +1018,9 @@ pub fn focus_neighbor_preferring(
 
 /// Rank windows by center distance in a 90-degree directional cone. This permits
 /// diagonal steps through a center window without jumping past it to a far edge.
-/// Equal scores retain native Z-order (the topmost candidate wins).
+/// Equal scores retain native Z-order (the topmost candidate wins). A window
+/// straight beside the current one wins over a nearer diagonal one it sits
+/// alongside, so narrow windows above or below don't draw focus out of its row.
 pub fn focus_neighbor(current: Rect, candidates: &[Rect], action: Action) -> Option<usize> {
     if !action.focuses() || current.width <= 0 || current.height <= 0 {
         return None;
@@ -1030,30 +1032,47 @@ pub fn focus_neighbor(current: Rect, candidates: &[Rect], action: Action) -> Opt
         )
     };
     let (cx, cy) = center(current);
-    candidates
-        .iter()
-        .enumerate()
-        .filter_map(|(index, &rect)| {
-            if rect.width <= 0 || rect.height <= 0 {
-                return None;
-            }
-            let (x, y) = center(rect);
-            let (dx, dy) = (x - cx, y - cy);
-            let (forward, sideways) = match action {
-                Action::FocusLeft => (-dx, dy),
-                Action::FocusRight => (dx, dy),
-                Action::FocusUp => (-dy, dx),
-                Action::FocusDown => (dy, dx),
-                _ => return None,
-            };
-            if forward <= 0 || sideways.abs() > forward {
-                return None;
-            }
-            let distance = i128::from(dx).pow(2) + i128::from(dy).pow(2);
-            Some((index, distance))
+    let ranked = candidates.iter().enumerate().filter_map(|(index, &rect)| {
+        if rect.width <= 0 || rect.height <= 0 {
+            return None;
+        }
+        let (x, y) = center(rect);
+        let (dx, dy) = (x - cx, y - cy);
+        let (forward, sideways) = match action {
+            Action::FocusLeft => (-dx, dy),
+            Action::FocusRight => (dx, dy),
+            Action::FocusUp => (-dy, dx),
+            Action::FocusDown => (dy, dx),
+            _ => return None,
+        };
+        if forward <= 0 || sideways.abs() > forward {
+            return None;
+        }
+        let distance = i128::from(dx).pow(2) + i128::from(dy).pow(2);
+        Some((index, distance))
+    });
+    let nearest = |&(index, distance): &(usize, i128)| (distance, index);
+    let (first, _) = ranked.clone().min_by_key(nearest)?;
+    let across = matches!(action, Action::FocusLeft | Action::FocusRight);
+    // Whether two windows share part of a row (or column); a few pixels don't count.
+    let share = |a: Rect, b: Rect, row: bool| {
+        let span = |r: Rect| {
+            let (start, size) = if row { (r.y, r.height) } else { (r.x, r.width) };
+            (i64::from(start), i64::from(start) + i64::from(size))
+        };
+        let ((a, b), (c, d)) = (span(a), span(b));
+        b.min(d) - a.max(c) > 2
+    };
+    if share(current, candidates[first], across) {
+        return Some(first);
+    }
+    ranked
+        .filter(|&(index, _)| {
+            let rect = candidates[index];
+            share(current, rect, across) && share(candidates[first], rect, !across)
         })
-        .min_by_key(|&(index, distance)| (distance, index))
-        .map(|(index, _)| index)
+        .min_by_key(nearest)
+        .map_or(Some(first), |(index, _)| Some(index))
 }
 
 #[cfg(test)]
@@ -2073,6 +2092,54 @@ mod focus_tests {
         );
         assert_eq!(
             focus_neighbor(right, &[left, center], Action::FocusLeft),
+            Some(1)
+        );
+    }
+    #[test]
+    fn a_window_in_the_same_row_or_column_wins_over_a_nearer_diagonal_one() {
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 1600,
+            height: 1000,
+        };
+        let source = Action::BottomRight.target(area, area);
+        let beside = Action::BottomLeft.target(area, area);
+        let narrow = Rect {
+            x: 500,
+            y: 0,
+            width: 200,
+            height: 500,
+        };
+        assert_eq!(
+            focus_neighbor(source, &[narrow, beside], Action::FocusLeft),
+            Some(1)
+        );
+        // Alone, or with the one in the row wholly past it, the diagonal wins.
+        assert_eq!(
+            focus_neighbor(source, &[narrow], Action::FocusLeft),
+            Some(0)
+        );
+        let far = Rect { x: -1600, ..beside };
+        assert_eq!(
+            focus_neighbor(source, &[narrow, far], Action::FocusLeft),
+            Some(0)
+        );
+        let area = Rect {
+            width: 1000,
+            height: 1600,
+            ..area
+        };
+        let source = Action::BottomRight.target(area, area);
+        let above = Action::TopRight.target(area, area);
+        let flat = Rect {
+            x: 0,
+            y: 500,
+            width: 500,
+            height: 200,
+        };
+        assert_eq!(
+            focus_neighbor(source, &[flat, above], Action::FocusUp),
             Some(1)
         );
     }
