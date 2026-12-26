@@ -61,9 +61,11 @@ Read [Resize & refine](/tt-pane/resizing/) for anchoring, growth cycles, and nei
 | Ctrl + Alt + K | Up |
 | Ctrl + Alt + L | Right |
 
-Outside centered groups, focus moves to the nearest window by center distance within a 90° cone, including across monitors. Ungrouped windows stay in place. Spatial navigation has no wraparound; focus stays put if there is no candidate. A grouped destination returns to its saved center.
+Outside centered groups, focus moves to the nearest window by center distance within a 90° cone, including across monitors. A window straight beside the focused one, in its row or column, wins over a nearer diagonal one next to it. Ungrouped windows stay in place. Spatial navigation has no wraparound; focus stays put if there is no candidate. A grouped destination returns to its saved center.
 
 **Include middle windows in H/J/K/L navigation** in Settings defaults to **Off**, including for existing configurations. Outside a centered group, regular H/J/K/L and CLI focus navigate background edge-snapped windows. Turn it On to include floating and centered windows. Inside a centered group, H/L always rotates through its members.
+
+Several windows sharing a corner all count as edge-snapped, also after you resize them: those the dock panel pushed away from the edge, and those that only touch other snapped windows (at least two sides one gap away from them, or on a middle line of the work area). Windows side by side are reached with H/L, windows above each other with J/K.
 
 When middle-window navigation is enabled, **Settings → Focus → Filter middle windows by visibility** optionally requires more than the **Minimum visible** percentage of a middle window's frame to be on-screen and uncovered. The filter defaults to Off and the percentage to 10% (range 0–99%). This applies to spatial navigation, not H/L rotation inside a group or hold-to-enter. Edge snaps remain reachable when covered. Minimized, hidden, cloaked, and utility windows stay excluded.
 
